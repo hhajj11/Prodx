@@ -94,12 +94,18 @@ export default async function ProductPage({ params }: PageProps) {
     resolvedImageUrl = await fetchOFFImage(product.barcode)
     // Persist back to DB so next load is instant
     if (resolvedImageUrl) {
-      supabase
-        .from('products')
-        .update({ image_url: resolvedImageUrl })
-        .eq('id', id)
-        .then(() => console.log(`[OFF] persisted image for product ${id}`))
-        .catch(() => {})
+      // Fire-and-forget: persist image back to DB (void to suppress PromiseLike type error)
+      void (async () => {
+        try {
+          await supabase
+            .from('products')
+            .update({ image_url: resolvedImageUrl })
+            .eq('id', id)
+          console.log(`[OFF] persisted image for product ${id}`)
+        } catch {
+          // ignore persistence errors — image still shows from resolvedImageUrl
+        }
+      })()
     }
   }
 
