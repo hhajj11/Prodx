@@ -4,46 +4,6 @@ import { createServerSupabaseClient } from '@/lib/supabase/server'
 
 export const runtime = 'nodejs'
 
-/**
- * Fetch product image from Open Food Facts by barcode.
- * Handles both null AND empty string image_url from DB.
- */
-async function fetchOFFImage(barcode: string): Promise<string | null> {
-  try {
-    const url = `https://world.openfoodfacts.org/api/v2/product/${barcode}?fields=image_front_url,image_url,image_small_url`
-    console.log(`[OFF] fetching image for barcode: ${barcode}`)
-
-    const res = await fetch(url, {
-      headers: { 'User-Agent': 'ProdX/1.0 (contact@prodx.app)' },
-      signal: AbortSignal.timeout(5000), // 5s timeout
-    })
-
-    if (!res.ok) {
-      console.log(`[OFF] HTTP ${res.status} for ${barcode}`)
-      return null
-    }
-
-    const data = await res.json()
-
-    if (data.status !== 1 || !data.product) {
-      console.log(`[OFF] product not found for ${barcode}`)
-      return null
-    }
-
-    const img =
-      data.product.image_front_url ||
-      data.product.image_url ||
-      data.product.image_small_url ||
-      null
-
-    console.log(`[OFF] image for ${barcode}: ${img ? 'found' : 'none'}`)
-    return img
-  } catch (err: any) {
-    console.log(`[OFF] error for ${barcode}: ${err?.message}`)
-    return null
-  }
-}
-
 /** True when image_url is missing — handles null, undefined, and empty string */
 function isMissingImage(url: any): boolean {
   return !url || (typeof url === 'string' && url.trim() === '')
@@ -62,7 +22,7 @@ export async function GET(req: NextRequest) {
   try {
     const supabase = await createServerSupabaseClient()
 
-    // ── 1. Full-text search ───────────────────────────────────────────
+    // ── 1. Full-text search (preferred) ──────────────────────────────
     const tsQuery = rawQuery
       .split(/\s+/)
       .filter(Boolean)
@@ -73,10 +33,7 @@ export async function GET(req: NextRequest) {
     let { data: ftsResults, error: ftsError } = await supabase
       .rpc('search_products_fts', { query: tsQuery, result_limit: limit })
 
-    if (ftsError) {
-      console.log('[search] FTS not available, using ILIKE:', ftsError.message)
-      ftsResults = null
-    }
+    if (ftsError) ftsResults = null
 
     // ── 2. ILIKE fallback ─────────────────────────────────────────────
     let products: any[] = ftsResults ?? []
@@ -118,38 +75,8 @@ export async function GET(req: NextRequest) {
       products = data ?? []
     }
 
-    console.log(`[search] found ${products.length} products for "${rawQuery}"`)
-    console.log(`[search] missing images: ${products.filter(p => isMissingImage(p.image_url)).length}`)
-
-    // ── 3. Enrich images from Open Food Facts ─────────────────────────
-    // Process up to 5 at a time to avoid overwhelming OFF
-    const enriched: any[] = []
-
-    for (let i = 0; i < products.length; i += 5) {
-      const batch = products.slice(i, i + 5)
-      const batchResults = await Promise.all(
-        batch.map(async (p: any) => {
-          if (!isMissingImage(p.image_url)) return p
-
-          const offImage = await fetchOFFImage(p.barcode)
-          if (!offImage) return p
-
-          // Persist back to DB (fire-and-forget)
-          supabase
-            .from('products')
-            .update({ image_url: offImage })
-            .eq('id', p.id)
-            .then(() => console.log(`[search] persisted image for ${p.barcode}`))
-            .catch(() => {})
-
-          return { ...p, image_url: offImage }
-        })
-      )
-      enriched.push(...batchResults)
-    }
-
-    // ── 4. Shape response ─────────────────────────────────────────────
-    const results = enriched.map((p: any) => {
+    // ── 3. Shape response — images come from DB ───────────────────────
+    const results = products.map((p: any) => {
       const scores = Array.isArray(p.product_scores)
         ? p.product_scores[0]
         : p.product_scores
