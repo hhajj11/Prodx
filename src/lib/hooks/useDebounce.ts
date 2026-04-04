@@ -1,18 +1,17 @@
 // FILE: src/lib/hooks/useDebounce.ts
 import { useState, useEffect } from 'react'
 
-export function useDebounce<T>(value: T, delay: number = 500): T {
-  const [debouncedValue, setDebouncedValue] = useState<T>(value)
+/**
+ * Debounces a value by the given delay (ms).
+ * Returns the debounced value — only updates after `delay` ms of silence.
+ */
+export function useDebounce<T>(value: T, delay: number): T {
+  const [debounced, setDebounced] = useState<T>(value)
 
   useEffect(() => {
-    const handler = setTimeout(() => {
-      setDebouncedValue(value)
-    }, delay)
-
-    return () => {
-      clearTimeout(handler)
-    }
+    const timer = setTimeout(() => setDebounced(value), delay)
+    return () => clearTimeout(timer)
   }, [value, delay])
 
-  return debouncedValue
+  return debounced
 }

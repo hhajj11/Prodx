@@ -1,126 +1,181 @@
 // FILE: src/app/api/search/route.ts
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
-import { calculateOverallScore, normalizeQuery } from '@/lib/utils/search'
-import { searchOpenFoodFacts, convertToProduct } from '@/lib/external/openfoodfacts'
-import { z } from 'zod'
 
-const searchSchema = z.object({
-  q: z.string().min(1).max(200),
-  limit: z.coerce.number().min(1).max(50).default(10),
-  includeExternal: z.coerce.boolean().default(true),
-})
+export const runtime = 'nodejs'
 
-export async function GET(request: NextRequest) {
+/**
+ * Fetch product image from Open Food Facts by barcode.
+ * Handles both null AND empty string image_url from DB.
+ */
+async function fetchOFFImage(barcode: string): Promise<string | null> {
   try {
-    const searchParams = request.nextUrl.searchParams
-    const query = searchParams.get('q')
-    const limit = searchParams.get('limit')
-    const includeExternal = searchParams.get('includeExternal')
+    const url = `https://world.openfoodfacts.org/api/v2/product/${barcode}?fields=image_front_url,image_url,image_small_url`
+    console.log(`[OFF] fetching image for barcode: ${barcode}`)
 
-    // Validate input
-    const validated = searchSchema.parse({
-      q: query,
-      limit,
-      includeExternal,
+    const res = await fetch(url, {
+      headers: { 'User-Agent': 'ProdX/1.0 (contact@prodx.app)' },
+      signal: AbortSignal.timeout(5000), // 5s timeout
     })
 
-    const normalizedQuery = normalizeQuery(validated.q)
+    if (!res.ok) {
+      console.log(`[OFF] HTTP ${res.status} for ${barcode}`)
+      return null
+    }
 
-    // Search local database first
+    const data = await res.json()
+
+    if (data.status !== 1 || !data.product) {
+      console.log(`[OFF] product not found for ${barcode}`)
+      return null
+    }
+
+    const img =
+      data.product.image_front_url ||
+      data.product.image_url ||
+      data.product.image_small_url ||
+      null
+
+    console.log(`[OFF] image for ${barcode}: ${img ? 'found' : 'none'}`)
+    return img
+  } catch (err: any) {
+    console.log(`[OFF] error for ${barcode}: ${err?.message}`)
+    return null
+  }
+}
+
+/** True when image_url is missing — handles null, undefined, and empty string */
+function isMissingImage(url: any): boolean {
+  return !url || (typeof url === 'string' && url.trim() === '')
+}
+
+export async function GET(req: NextRequest) {
+  const { searchParams } = new URL(req.url)
+  const rawQuery = (searchParams.get('q') ?? '').trim()
+  const category = searchParams.get('category') ?? ''
+  const limit = Math.min(parseInt(searchParams.get('limit') ?? '20', 10), 50)
+
+  if (!rawQuery) {
+    return NextResponse.json({ results: [] })
+  }
+
+  try {
     const supabase = await createServerSupabaseClient()
-    
-    // Full-text search using PostgreSQL
-    const { data: products, error } = await supabase
-      .from('products')
-      .select('*')
-      .or(`name.ilike.%${validated.q}%,brand.ilike.%${validated.q}%,barcode.ilike.%${validated.q}%`)
-      .limit(validated.limit)
 
-    if (error) {
-      console.error('Database search error:', error)
-      return NextResponse.json(
-        { error: 'Search failed' },
-        { status: 500 }
+    // ── 1. Full-text search ───────────────────────────────────────────
+    const tsQuery = rawQuery
+      .split(/\s+/)
+      .filter(Boolean)
+      .map(w => w.replace(/[^\w]/g, ''))
+      .filter(Boolean)
+      .join(' & ')
+
+    let { data: ftsResults, error: ftsError } = await supabase
+      .rpc('search_products_fts', { query: tsQuery, result_limit: limit })
+
+    if (ftsError) {
+      console.log('[search] FTS not available, using ILIKE:', ftsError.message)
+      ftsResults = null
+    }
+
+    // ── 2. ILIKE fallback ─────────────────────────────────────────────
+    let products: any[] = ftsResults ?? []
+
+    if (!products.length) {
+      let q = supabase
+        .from('products')
+        .select(`
+          id,
+          barcode,
+          name,
+          brand,
+          category,
+          image_url,
+          origin_country,
+          price_range,
+          product_scores (
+            trust_score,
+            transparency_score,
+            ethical_score,
+            environmental_score
+          )
+        `)
+        .or(`name.ilike.%${rawQuery}%,brand.ilike.%${rawQuery}%`)
+        .order('name')
+        .limit(limit)
+
+      if (category && category !== 'All') {
+        q = q.eq('category', category)
+      }
+
+      const { data, error } = await q
+
+      if (error) {
+        console.error('[search] ILIKE error:', error)
+        return NextResponse.json({ error: 'Search failed', results: [] }, { status: 500 })
+      }
+
+      products = data ?? []
+    }
+
+    console.log(`[search] found ${products.length} products for "${rawQuery}"`)
+    console.log(`[search] missing images: ${products.filter(p => isMissingImage(p.image_url)).length}`)
+
+    // ── 3. Enrich images from Open Food Facts ─────────────────────────
+    // Process up to 5 at a time to avoid overwhelming OFF
+    const enriched: any[] = []
+
+    for (let i = 0; i < products.length; i += 5) {
+      const batch = products.slice(i, i + 5)
+      const batchResults = await Promise.all(
+        batch.map(async (p: any) => {
+          if (!isMissingImage(p.image_url)) return p
+
+          const offImage = await fetchOFFImage(p.barcode)
+          if (!offImage) return p
+
+          // Persist back to DB (fire-and-forget)
+          supabase
+            .from('products')
+            .update({ image_url: offImage })
+            .eq('id', p.id)
+            .then(() => console.log(`[search] persisted image for ${p.barcode}`))
+            .catch(() => {})
+
+          return { ...p, image_url: offImage }
+        })
       )
+      enriched.push(...batchResults)
     }
 
-    // Calculate confidence scores
-    const scoredProducts = products.map((product) => ({
-      ...product,
-      confidence_score: calculateOverallScore(validated.q, product),
-    }))
+    // ── 4. Shape response ─────────────────────────────────────────────
+    const results = enriched.map((p: any) => {
+      const scores = Array.isArray(p.product_scores)
+        ? p.product_scores[0]
+        : p.product_scores
 
-    // Sort by confidence score
-    scoredProducts.sort((a, b) => b.confidence_score - a.confidence_score)
+      return {
+        id: p.id,
+        barcode: p.barcode,
+        name: p.name,
+        brand: p.brand ?? null,
+        category: p.category ?? null,
+        image_url: isMissingImage(p.image_url) ? null : p.image_url,
+        origin: p.origin_country ?? null,
+        price: p.price_range ?? null,
+        confidence_score: scores?.trust_score ?? null,
+        scores: {
+          trust: scores?.trust_score ?? null,
+          transparency: scores?.transparency_score ?? null,
+          ethical: scores?.ethical_score ?? null,
+          environmental: scores?.environmental_score ?? null,
+        },
+      }
+    })
 
-    // If we have good results (score > 70), return them
-    const goodResults = scoredProducts.filter(p => p.confidence_score > 70)
-    
-    if (goodResults.length >= 3 || !validated.includeExternal) {
-      return NextResponse.json({
-        results: scoredProducts,
-        source: 'local',
-        query: validated.q,
-        total: scoredProducts.length,
-      })
-    }
-
-    // Search Open Food Facts if local results are insufficient
-    try {
-      const externalProducts = await searchOpenFoodFacts(validated.q, 1, 5)
-      
-      // Convert and add confidence scores
-      const convertedExternal = externalProducts.map((offProduct) => {
-        const converted = convertToProduct(offProduct)
-        return {
-          ...converted,
-          id: `external-${offProduct.code}`,
-          confidence_score: calculateOverallScore(validated.q, {
-            ...converted,
-            id: '',
-            created_at: '',
-            updated_at: '',
-            last_fetched_at: null,
-            origin_regions: null,
-          }),
-          external: true,
-        }
-      })
-
-      // Merge results
-      const allResults = [...scoredProducts, ...convertedExternal]
-        .sort((a, b) => b.confidence_score - a.confidence_score)
-        .slice(0, validated.limit)
-
-      return NextResponse.json({
-        results: allResults,
-        source: 'mixed',
-        query: validated.q,
-        total: allResults.length,
-      })
-    } catch (externalError) {
-      console.error('External search error:', externalError)
-      // Return local results only if external search fails
-      return NextResponse.json({
-        results: scoredProducts,
-        source: 'local',
-        query: validated.q,
-        total: scoredProducts.length,
-      })
-    }
-  } catch (error) {
-    if (error instanceof z.ZodError) {
-      return NextResponse.json(
-        { error: 'Invalid search parameters', details: error.errors },
-        { status: 400 }
-      )
-    }
-
-    console.error('Search error:', error)
-    return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    )
+    return NextResponse.json({ results, total: results.length })
+  } catch (err) {
+    console.error('[search] Unexpected error:', err)
+    return NextResponse.json({ error: 'Internal error', results: [] }, { status: 500 })
   }
 }

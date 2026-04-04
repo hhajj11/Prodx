@@ -1,4 +1,5 @@
 // FILE: src/types/database.ts
+
 export type Json =
   | string
   | number
@@ -24,6 +25,27 @@ export interface Database {
           external_id: string | null
           external_source: string | null
           external_data: Json | null
+          description: string | null
+          ingredients: string[] | null
+          allergens: string[] | null
+          certifications: string[] | null
+          weight: number | null
+          weight_unit: string | null
+          volume: number | null
+          volume_unit: string | null
+          price_range: string | null
+          shelf_life_days: number | null
+          storage_instructions: string | null
+          usage_instructions: string | null
+          warnings: string | null
+          age_restriction: number | null
+          is_organic: boolean | null
+          is_vegan: boolean | null
+          is_halal: boolean | null
+          is_kosher: boolean | null
+          is_gluten_free: boolean | null
+          external_url: string | null
+          search_vector: string | null
           created_at: string
           updated_at: string
           last_fetched_at: string | null
@@ -41,6 +63,26 @@ export interface Database {
           external_id?: string | null
           external_source?: string | null
           external_data?: Json | null
+          description?: string | null
+          ingredients?: string[] | null
+          allergens?: string[] | null
+          certifications?: string[] | null
+          weight?: number | null
+          weight_unit?: string | null
+          volume?: number | null
+          volume_unit?: string | null
+          price_range?: string | null
+          shelf_life_days?: number | null
+          storage_instructions?: string | null
+          usage_instructions?: string | null
+          warnings?: string | null
+          age_restriction?: number | null
+          is_organic?: boolean | null
+          is_vegan?: boolean | null
+          is_halal?: boolean | null
+          is_kosher?: boolean | null
+          is_gluten_free?: boolean | null
+          external_url?: string | null
           created_at?: string
           updated_at?: string
           last_fetched_at?: string | null
@@ -58,9 +100,115 @@ export interface Database {
           external_id?: string | null
           external_source?: string | null
           external_data?: Json | null
+          description?: string | null
+          ingredients?: string[] | null
+          allergens?: string[] | null
+          certifications?: string[] | null
+          weight?: number | null
+          weight_unit?: string | null
+          volume?: number | null
+          volume_unit?: string | null
+          price_range?: string | null
+          shelf_life_days?: number | null
+          storage_instructions?: string | null
+          usage_instructions?: string | null
+          warnings?: string | null
+          age_restriction?: number | null
+          is_organic?: boolean | null
+          is_vegan?: boolean | null
+          is_halal?: boolean | null
+          is_kosher?: boolean | null
+          is_gluten_free?: boolean | null
+          external_url?: string | null
           created_at?: string
           updated_at?: string
           last_fetched_at?: string | null
+        }
+      }
+      profiles: {
+        Row: {
+          id: string
+          first_name: string | null
+          last_name: string | null
+          phone: string | null
+          country: string | null
+          country_code: string | null
+          city: string | null
+          zip: string | null
+          address: string | null
+          gender: string | null
+          dob: string | null
+          interests: string[] | null
+          newsletter: boolean | null
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id: string
+          first_name?: string | null
+          last_name?: string | null
+          phone?: string | null
+          country?: string | null
+          country_code?: string | null
+          city?: string | null
+          zip?: string | null
+          address?: string | null
+          gender?: string | null
+          dob?: string | null
+          interests?: string[] | null
+          newsletter?: boolean | null
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          first_name?: string | null
+          last_name?: string | null
+          phone?: string | null
+          country?: string | null
+          country_code?: string | null
+          city?: string | null
+          zip?: string | null
+          address?: string | null
+          gender?: string | null
+          dob?: string | null
+          interests?: string[] | null
+          newsletter?: boolean | null
+          updated_at?: string
+        }
+      }
+      supply_chain_waypoints: {
+        Row: {
+          id: string
+          product_id: string
+          step: number
+          label: string
+          city: string | null
+          country: string | null
+          country_code: string | null
+          lat: number
+          lng: number
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          product_id: string
+          step: number
+          label: string
+          city?: string | null
+          country?: string | null
+          country_code?: string | null
+          lat: number
+          lng: number
+          created_at?: string
+        }
+        Update: {
+          step?: number
+          label?: string
+          city?: string | null
+          country?: string | null
+          country_code?: string | null
+          lat?: number
+          lng?: number
         }
       }
       scan_history: {
@@ -85,7 +233,6 @@ export interface Database {
           counterfeit_risk?: string | null
         }
         Update: {
-          id?: string
           user_id?: string
           product_id?: string | null
           barcode?: string
@@ -109,10 +256,48 @@ export interface Database {
           created_at?: string
         }
         Update: {
-          id?: string
           user_id?: string
           product_id?: string
           created_at?: string
+        }
+      }
+      country_indicators: {
+        Row: {
+          id: string
+          country_code: string
+          country_name: string
+          labor_rights_score: number
+          child_labor_risk: number
+          environmental_score: number
+          product_safety_standards: number
+          counterfeit_risk: number
+          lat: number | null
+          lng: number | null
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          country_code: string
+          country_name: string
+          labor_rights_score?: number
+          child_labor_risk?: number
+          environmental_score?: number
+          product_safety_standards?: number
+          counterfeit_risk?: number
+          lat?: number | null
+          lng?: number | null
+          created_at?: string
+        }
+        Update: {
+          country_code?: string
+          country_name?: string
+          labor_rights_score?: number
+          child_labor_risk?: number
+          environmental_score?: number
+          product_safety_standards?: number
+          counterfeit_risk?: number
+          lat?: number | null
+          lng?: number | null
         }
       }
       admin_roles: {
@@ -131,11 +316,32 @@ export interface Database {
           granted_at?: string
         }
         Update: {
-          id?: string
           user_id?: string
           role?: 'super_admin' | 'admin' | 'moderator'
           granted_by?: string | null
           granted_at?: string
+        }
+      }
+      product_alternatives: {
+        Row: {
+          id: string
+          product_id: string
+          alternative_product_id: string
+          reason: string | null
+          score_improvement: number
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          product_id: string
+          alternative_product_id: string
+          reason?: string | null
+          score_improvement?: number
+          created_at?: string
+        }
+        Update: {
+          reason?: string | null
+          score_improvement?: number
         }
       }
     }
