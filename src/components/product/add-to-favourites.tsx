@@ -1,52 +1,65 @@
+// FILE: src/components/product/add-to-favourites.tsx
 'use client'
 
 import { useState } from 'react'
-import { Heart, Loader2 } from 'lucide-react'
+import { Heart } from 'lucide-react'
+import { useAuth } from '@/components/providers/auth-provider'
+import { addFavourite, removeFavourite } from '@/lib/supabase/queries/history'
 
-interface AddToFavouritesButtonProps {
+interface Props {
   productId: string
-  initialFavourited: boolean
+  initialFavourited?: boolean
 }
 
-export function AddToFavouritesButton({ productId, initialFavourited }: AddToFavouritesButtonProps) {
-  const [isFavourited, setIsFavourited] = useState(initialFavourited)
-  const [isLoading, setIsLoading] = useState(false)
+export function AddToFavouritesButton({ productId, initialFavourited = false }: Props) {
+  const { user } = useAuth()
+  const [favourited, setFavourited] = useState(initialFavourited)
+  const [loading, setLoading] = useState(false)
 
-  const toggleFavourite = async () => {
-    setIsLoading(true)
+  if (!user) return null
+
+  const handleToggle = async () => {
+    setLoading(true)
     try {
-      const response = await fetch('/api/favourites', {
-        method: isFavourited ? 'DELETE' : 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ product_id: productId }),
-      })
-
-      if (response.ok) {
-        setIsFavourited(!isFavourited)
+      if (favourited) {
+        await removeFavourite(user.id, productId)
+        setFavourited(false)
+      } else {
+        await addFavourite(user.id, productId)
+        setFavourited(true)
       }
-    } catch (error) {
-      console.error('Failed to toggle favourite:', error)
+    } catch (err) {
+      console.error('[favourites]', err)
     } finally {
-      setIsLoading(false)
+      setLoading(false)
     }
   }
 
   return (
     <button
-      onClick={toggleFavourite}
-      disabled={isLoading}
-      className={`p-3 rounded-xl border-2 transition-all ${
-        isFavourited
-          ? 'bg-red-50 border-red-300 text-red-500 hover:bg-red-100'
-          : 'bg-white border-gray-200 text-gray-400 hover:text-red-500 hover:bg-red-50 hover:border-red-300'
-      } disabled:opacity-50`}
-      title={isFavourited ? 'Remove from favourites' : 'Add to favourites'}
+      onClick={handleToggle}
+      disabled={loading}
+      aria-label={favourited ? 'Remove from favourites' : 'Add to favourites'}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        width: 42,
+        height: 42,
+        borderRadius: 12,
+        background: favourited ? 'rgba(225,29,72,.08)' : '#faf8f5',
+        border: `1px solid ${favourited ? 'rgba(225,29,72,.2)' : '#ede8e0'}`,
+        cursor: loading ? 'wait' : 'pointer',
+        transition: 'all .2s',
+        flexShrink: 0,
+      }}
     >
-      {isLoading ? (
-        <Loader2 className="w-6 h-6 animate-spin" />
-      ) : (
-        <Heart className={`w-6 h-6 ${isFavourited ? 'fill-current' : ''}`} />
-      )}
+      <Heart
+        size={18}
+        color={favourited ? '#E11D48' : '#c9c2b8'}
+        fill={favourited ? '#E11D48' : 'none'}
+        style={{ transition: 'all .2s' }}
+      />
     </button>
   )
 }

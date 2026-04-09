@@ -1,20 +1,10 @@
 // FILE: src/app/(app)/layout.tsx
-/**
- * Layout for all authenticated app pages.
- * Adds the sidebar and the content area with correct left-offset.
- * 
- * Pages under this layout:
- *   /scan, /search, /dashboard/*, /product/*
- *
- * Usage: move those route folders under src/app/(app)/ OR
- * import AppShell in each page's layout.tsx.
- *
- * If you can't restructure the folder, use the exported AppShell
- * component directly in each sub-layout instead (see bottom of file).
- */
 import { redirect } from 'next/navigation'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
 import AppSidebar from '@/components/layout/AppSidebar'
+
+// Height of the global navbar. Keep in sync with Navbar.tsx padding.
+const NAVBAR_OFFSET = 72
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const supabase = await createServerSupabaseClient()
@@ -31,7 +21,13 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const isAdmin = !!adminRole
 
   return (
-    <div style={{ display: 'flex', minHeight: '100vh', background: '#F0EDE8', fontFamily: "'DM Sans', system-ui, sans-serif" }}>
+    <div style={{
+      display: 'flex',
+      minHeight: '100vh',
+      background: '#F0EDE8',
+      fontFamily: "'DM Sans', system-ui, sans-serif",
+      paddingTop: NAVBAR_OFFSET,
+    }}>
       <AppSidebar isAdmin={isAdmin} userEmail={user.email ?? ''} />
 
       {/* Push content right of sidebar on desktop */}
@@ -55,7 +51,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
 
 /**
  * AppShell — use this if you can't move pages under (app)/ group.
- * 
+ *
  * Example usage in src/app/dashboard/layout.tsx:
  *   import { AppShell } from '@/app/(app)/layout'
  *   export default function Layout({ children }) { return <AppShell>{children}</AppShell> }
@@ -73,7 +69,13 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
     .single()
 
   return (
-    <div style={{ display: 'flex', minHeight: '100vh', background: '#F0EDE8', fontFamily: "'DM Sans', system-ui, sans-serif" }}>
+    <div style={{
+      display: 'flex',
+      minHeight: '100vh',
+      background: '#F0EDE8',
+      fontFamily: "'DM Sans', system-ui, sans-serif",
+      paddingTop: NAVBAR_OFFSET,
+    }}>
       <AppSidebar isAdmin={!!adminRole} userEmail={user.email ?? ''} />
       <div style={{ flex: 1, minWidth: 0 }} className="app-content">
         {children}

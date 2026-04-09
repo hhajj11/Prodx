@@ -10,24 +10,16 @@ const lookupSchema = z.object({
   barcode: z.string().regex(/^\d{8,13}$/, 'Invalid barcode format'),
 })
 
-/**
- * Save a converted product to Supabase.
- * Returns the saved product row, or null if saving failed.
- */
 async function saveProduct(
   supabase: Awaited<ReturnType<typeof createServerSupabaseClient>>,
-  converted: ReturnType<typeof convertToProduct>,
+  converted: Record<string, any>,
 ) {
   const { data, error } = await supabase
     .from('products')
     .upsert(converted, { onConflict: 'barcode' })
     .select('*')
     .single()
-
-  if (error) {
-    console.error('[lookup] save error:', error.message)
-    return null
-  }
+  if (error) console.error('[lookup] save error:', error.message)
   return data
 }
 
@@ -35,11 +27,10 @@ export async function GET(request: NextRequest) {
   try {
     const barcode = request.nextUrl.searchParams.get('barcode')
     const validated = lookupSchema.parse({ barcode })
-
     const supabase = await createServerSupabaseClient()
 
-    // ── 1. Local DB — fastest, always first ──────────────────────────
-    const { data: localProduct, error: dbError } = await supabase
+    // ── 1. Local DB — always first, instant ──────────────────────────
+    const { data: local, error: dbError } = await supabase
       .from('products')
       .select('*')
       .eq('barcode', validated.barcode)
@@ -47,75 +38,67 @@ export async function GET(request: NextRequest) {
 
     if (dbError && dbError.code !== 'PGRST116') {
       console.error('[lookup] DB error:', dbError)
-      return NextResponse.json({ error: 'Failed to lookup product' }, { status: 500 })
+      return NextResponse.json({ error: 'DB error' }, { status: 500 })
     }
 
-    if (localProduct) {
-      return NextResponse.json({ product: localProduct, source: 'local' })
+    if (local) {
+      return NextResponse.json({ product: local, source: 'local' })
     }
 
-    console.log(`[lookup] ${validated.barcode} not in DB, trying external APIs`)
+    // ── 2. All external APIs in PARALLEL — not sequential ─────────────
+    // This cuts worst-case time from 9s (3×3s) to ~3s (max of all three)
+    console.log(`[lookup] ${validated.barcode} not in DB — querying all APIs in parallel`)
 
-    // ── 2. Open Food Facts — free, 3.5M products, best global coverage ─
-    const offProduct = await fetchFromOpenFoodFacts(validated.barcode)
-    if (offProduct) {
-      console.log(`[lookup] found in OpenFoodFacts: ${offProduct.product_name}`)
-      const converted = convertToProduct(offProduct)
-      const saved = await saveProduct(supabase, converted)
-      return NextResponse.json({
-        product: saved ?? { id: `external-${validated.barcode}`, ...converted },
-        source: 'openfoodfacts',
-        saved: !!saved,
-      })
+    const [offResult, blResult, upcResult] = await Promise.allSettled([
+      fetchFromOpenFoodFacts(validated.barcode),
+      fetchFromBarcodeLookup(validated.barcode),
+      fetchFromUPCItemDB(validated.barcode),
+    ])
+
+    // Pick the best result — prefer OFF (most complete data), then BL, then UPC
+    let converted: Record<string, any> | null = null
+    let source = ''
+
+    const off = offResult.status === 'fulfilled' ? offResult.value : null
+    const bl  = blResult.status  === 'fulfilled' ? blResult.value  : null
+    const upc = upcResult.status === 'fulfilled' ? upcResult.value : null
+
+    if (off) {
+      converted = convertToProduct(off)
+      source = 'openfoodfacts'
+      console.log(`[lookup] OFF found: ${off.product_name}`)
+    } else if (bl) {
+      converted = convertBarcodeLookupToProduct(bl) as any
+      source = 'barcodelookup'
+      console.log(`[lookup] BarcodeLookup found: ${bl.title}`)
+    } else if (upc) {
+      converted = convertUPCItemDBToProduct(upc) as any
+      source = 'upcitemdb'
+      console.log(`[lookup] UPCItemDB found: ${upc.title}`)
     }
 
-    // ── 3. Barcode Lookup — best MENA/Moroccan coverage ──────────────
-    // Requires BARCODE_LOOKUP_API_KEY in .env.local
-    const blProduct = await fetchFromBarcodeLookup(validated.barcode)
-    if (blProduct) {
-      console.log(`[lookup] found in BarcodeLookup: ${blProduct.title}`)
-      const converted = convertBarcodeLookupToProduct(blProduct)
-      const saved = await saveProduct(supabase, converted as any)
-      return NextResponse.json({
-        product: saved ?? { id: `external-${validated.barcode}`, ...converted },
-        source: 'barcodelookup',
-        saved: !!saved,
-      })
+    if (!converted) {
+      console.log(`[lookup] Not found in any API: ${validated.barcode}`)
+      return NextResponse.json(
+        { error: 'Product not found', barcode: validated.barcode },
+        { status: 404 }
+      )
     }
 
-    // ── 4. UPC Item Database — global fallback ────────────────────────
-    // Works without key (100/day free) or with UPC_ITEM_DB_API_KEY
-    const upcProduct = await fetchFromUPCItemDB(validated.barcode)
-    if (upcProduct) {
-      console.log(`[lookup] found in UPCItemDB: ${upcProduct.title}`)
-      const converted = convertUPCItemDBToProduct(upcProduct)
-      const saved = await saveProduct(supabase, converted as any)
-      return NextResponse.json({
-        product: saved ?? { id: `external-${validated.barcode}`, ...converted },
-        source: 'upcitemdb',
-        saved: !!saved,
-      })
-    }
+    // ── 3. Save to DB ─────────────────────────────────────────────────
+    const saved = await saveProduct(supabase, converted)
 
-    // ── 5. Not found anywhere ─────────────────────────────────────────
-    console.log(`[lookup] ${validated.barcode} not found in any source`)
-    return NextResponse.json(
-      { error: 'Product not found', barcode: validated.barcode },
-      { status: 404 }
-    )
+    return NextResponse.json({
+      product: saved ?? { id: `external-${validated.barcode}`, ...converted },
+      source,
+      saved: !!saved,
+    })
 
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return NextResponse.json(
-        { error: 'Invalid barcode', details: error.errors },
-        { status: 400 }
-      )
+      return NextResponse.json({ error: 'Invalid barcode', details: error.errors }, { status: 400 })
     }
-    console.error('[lookup] Unexpected error:', error)
-    return NextResponse.json({ error: 'Failed to lookup product' }, { status: 500 })
+    console.error('[lookup] error:', error)
+    return NextResponse.json({ error: 'Lookup failed' }, { status: 500 })
   }
 }
-
-// ── .env.local additions needed ──────────────────────────────────────────────
-// BARCODE_LOOKUP_API_KEY=your_key_here   # get at barcodelookup.com/api
-// UPC_ITEM_DB_API_KEY=your_key_here      # get at upcitemdb.com/api/trial (optional)

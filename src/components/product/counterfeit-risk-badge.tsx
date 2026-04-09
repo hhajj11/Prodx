@@ -1,110 +1,51 @@
+// FILE: src/components/product/counterfeit-risk-badge.tsx
 import { Shield, AlertTriangle, AlertCircle, CheckCircle } from 'lucide-react'
 
 interface CounterfeitRiskProps {
-  assessment: {
-    risk: 'low' | 'medium' | 'high'
-    confidence: number
-    indicators: string[]
-    recommendation: string
-  }
+  assessment: { risk: 'low'|'medium'|'high'; confidence: number; indicators: string[]; recommendation: string }
 }
 
 export function CounterfeitRiskBadge({ assessment }: CounterfeitRiskProps) {
-  const getRiskConfig = (risk: 'low' | 'medium' | 'high') => {
-    switch (risk) {
-      case 'low':
-        return {
-          color: 'text-green-700',
-          bgColor: 'bg-green-50 border-green-200',
-          badgeBg: 'bg-green-100',
-          barColor: 'bg-green-500',
-          icon: CheckCircle,
-          label: 'Low Risk',
-          description: 'Likely Authentic'
-        }
-      case 'medium':
-        return {
-          color: 'text-amber-700',
-          bgColor: 'bg-amber-50 border-amber-200',
-          badgeBg: 'bg-amber-100',
-          barColor: 'bg-amber-500',
-          icon: AlertCircle,
-          label: 'Medium Risk',
-          description: 'Unverified'
-        }
-      case 'high':
-        return {
-          color: 'text-red-700',
-          bgColor: 'bg-red-50 border-red-200',
-          badgeBg: 'bg-red-100',
-          barColor: 'bg-red-500',
-          icon: AlertTriangle,
-          label: 'High Risk',
-          description: 'Potential Counterfeit'
-        }
-    }
-  }
-
-  const config = getRiskConfig(assessment.risk)
-  const Icon = config.icon
+  const cfg = {
+    low:    { c: '#15803d', bg: '#f0fdf4', b: '#bbf7d0', Icon: CheckCircle,   lbl: 'Low Risk',    sub: 'Likely Authentic' },
+    medium: { c: '#b45309', bg: '#fffbeb', b: '#fde68a', Icon: AlertCircle,   lbl: 'Medium Risk', sub: 'Unverified' },
+    high:   { c: '#b91c1c', bg: '#fef2f2', b: '#fecaca', Icon: AlertTriangle, lbl: 'High Risk',   sub: 'Possible Counterfeit' },
+  }[assessment.risk]
+  const { c, bg, b, Icon, lbl, sub } = cfg
 
   return (
-    <div className="bg-white border border-gray-200 rounded-2xl p-6 shadow-sm">
-      <h2 className="text-lg font-semibold text-gray-900 mb-4 flex items-center gap-2">
-        <Shield className="w-5 h-5 text-blue-600" />
-        Counterfeit Assessment
-      </h2>
-
-      {/* Risk Badge */}
-      <div className={`${config.bgColor} border rounded-xl p-4 mb-4`}>
-        <div className="flex items-center gap-3 mb-3">
-          <div className={`p-2.5 ${config.badgeBg} rounded-lg`}>
-            <Icon className={`w-6 h-6 ${config.color}`} />
+    <div style={{ background: '#fff', borderRadius: 18, border: '1px solid #e8e3db', padding: 22, boxShadow: '0 1px 4px rgba(0,0,0,.04)' }}>
+      <div style={{ fontSize: 13, fontWeight: 800, color: '#1a1a1a', marginBottom: 16, display: 'flex', alignItems: 'center', gap: 7 }}>
+        <Shield size={14} color="#1d4ed8"/> Counterfeit Assessment
+      </div>
+      <div style={{ padding: '14px', borderRadius: 14, background: bg, border: `1px solid ${b}`, marginBottom: 14 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
+          <div style={{ width: 38, height: 38, borderRadius: 10, background: `${c}15`, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+            <Icon size={18} color={c}/>
           </div>
           <div>
-            <p className={`text-xl font-bold ${config.color}`}>
-              {config.label}
-            </p>
-            <p className="text-sm text-gray-600">
-              {config.description}
-            </p>
+            <div style={{ fontSize: 15, fontWeight: 900, color: c }}>{lbl}</div>
+            <div style={{ fontSize: 11, color: '#6b6059' }}>{sub}</div>
           </div>
         </div>
-        
-        {/* Confidence Bar */}
-        <div className="mt-3 pt-3 border-t border-gray-200">
-          <div className="flex items-center justify-between mb-1.5">
-            <p className="text-xs text-gray-500">Confidence Level</p>
-            <p className="text-xs font-semibold text-gray-700">{assessment.confidence}%</p>
+        <div style={{ fontSize: 9, fontWeight: 700, color: '#9a8f82', textTransform: 'uppercase', letterSpacing: '.07em', marginBottom: 5 }}>Confidence</div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ flex: 1, height: 5, background: '#ede8e0', borderRadius: 3, overflow: 'hidden' }}>
+            <div style={{ height: '100%', width: `${assessment.confidence}%`, background: c, borderRadius: 3 }}/>
           </div>
-          <div className="w-full bg-gray-200 rounded-full h-2">
-            <div
-              className={`h-2 rounded-full transition-all ${config.barColor}`}
-              style={{ width: `${assessment.confidence}%` }}
-            />
-          </div>
+          <span style={{ fontSize: 11, fontWeight: 800, color: c, flexShrink: 0 }}>{assessment.confidence}%</span>
         </div>
       </div>
-
-      {/* Recommendation */}
-      <div className="mb-4 p-4 bg-gray-50 rounded-xl border border-gray-200">
-        <p className="text-sm font-semibold text-gray-700 mb-1">Recommendation:</p>
-        <p className="text-sm text-gray-600">
-          {assessment.recommendation}
-        </p>
+      <div style={{ padding: '10px 13px', borderRadius: 10, background: '#faf8f5', border: '1px solid #ede8e0', marginBottom: 12 }}>
+        <div style={{ fontSize: 9, fontWeight: 700, color: '#9a8f82', textTransform: 'uppercase', letterSpacing: '.07em', marginBottom: 5 }}>Recommendation</div>
+        <div style={{ fontSize: 12, color: '#4a4540', lineHeight: 1.6 }}>{assessment.recommendation}</div>
       </div>
-
-      {/* Indicators */}
-      <div>
-        <p className="text-sm font-semibold text-gray-700 mb-2">Risk Indicators:</p>
-        <ul className="space-y-2">
-          {assessment.indicators.map((indicator, index) => (
-            <li key={index} className="flex items-start gap-2 text-sm text-gray-600">
-              <span className="text-gray-400 mt-0.5">•</span>
-              <span>{indicator}</span>
-            </li>
-          ))}
-        </ul>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+        {assessment.indicators.map((ind, i) => (
+          <div key={i} style={{ display: 'flex', gap: 7, fontSize: 11, color: '#9a8f82' }}>
+            <span style={{ color: '#c9c2b8', flexShrink: 0 }}>·</span>{ind}
+          </div>
+        ))}
       </div>
     </div>
   )

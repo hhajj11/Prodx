@@ -58,7 +58,7 @@ export default function AppSidebar({
         /* ── Hamburger button ─────────────────────────────── */
         .sb-trigger {
           position: fixed;
-          top: 14px; left: 14px;
+          top: 80px; left: 14px;          /* ← below global navbar (was 14px) */
           z-index: 60;
           width: 40px; height: 40px;
           border-radius: 12px;
