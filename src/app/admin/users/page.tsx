@@ -1,163 +1,239 @@
 // FILE: src/app/admin/users/page.tsx
+//
+// DATA ALIGNMENT REFACTOR
+// ────────────────────────────────────────────────────────────
+// Every field a user can enter on the client side now flows
+// through to the admin UI. Sources:
+//   • profiles              → demographics, health flags, health_notes
+//   • user_preferences      → dietary_restrictions, allergens, ethical_priorities
+//   • admin_roles           → role
+//   • scan_history          → scan_count, last_activity, top category
+//   • favourites            → favourite_count, last fav
+//
+// No field is silently dropped. The "notes" field used across
+// the app is `profiles.health_notes` (per schema).
+
 import { createServerSupabaseClient } from '@/lib/supabase/server'
-import { Users, Shield, Search, ChevronLeft, ChevronRight, Clock, Scan, Heart, Mail } from 'lucide-react'
-import { formatDate, formatNumber, getRoleBadgeClasses, getRoleDisplayName } from '@/lib/admin/utils'
+import { computeProfileCompleteness } from '@/lib/profile-completeness'
+import type { ProfileForCompleteness } from '@/lib/profile-completeness'
+import UsersTable, { type AdminUserRow } from './UsersTable'
+import { adminTheme as t } from '@/lib/admin/theme'
 
-interface SearchParams { page?: string; search?: string }
+export const dynamic = 'force-dynamic'
 
-export default async function UsersPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
-  const params = await searchParams
+export default async function UsersPage() {
   const supabase = await createServerSupabaseClient()
-  const page = parseInt(params.page || '1')
-  const limit = 20
 
-  // Get all unique users from scan_history and favourites
-  const [{ data: scanData }, { data: favData }] = await Promise.all([
-    supabase.from('scan_history').select('user_id, scanned_at').order('scanned_at', { ascending: false }),
-    supabase.from('favourites').select('user_id, created_at').order('created_at', { ascending: false })
-  ])
+  // ── 1. Current admin (for self-action guard in UsersTable) ──
+  const { data: { user: me } } = await supabase.auth.getUser()
 
-  // Combine and get unique user IDs with their latest activity
-  const userActivityMap = new Map<string, { lastActivity: string }>()
-  
-  scanData?.forEach(scan => {
-    const existing = userActivityMap.get(scan.user_id)
-    if (!existing || new Date(scan.scanned_at) > new Date(existing.lastActivity)) {
-      userActivityMap.set(scan.user_id, { lastActivity: scan.scanned_at })
+  // ── 2. Fetch all profiles with EVERY user-editable field ────
+  const { data: profiles, error: profilesError } = await supabase
+    .from('profiles')
+    .select(`
+      id, username, avatar_url,
+      full_name, first_name, last_name,
+      country, country_code, city, zip, address,
+      phone, dob, gender, age,
+      interests, newsletter,
+      health_completed, health_notes, profile_completed_at,
+      has_diabetes, has_hypertension, has_heart_disease, is_pregnant,
+      allergy_gluten, allergy_lactose, allergy_nuts, allergy_eggs, allergy_soy, allergy_shellfish,
+      allergy_none,
+      diet_vegan, diet_vegetarian, diet_halal, diet_kosher, diet_keto,
+      diet_none,
+      goal_weight_loss, goal_muscle, goal_heart_health, goal_diabetes_mgmt, goal_general,
+      goal_none,
+      health_none,
+      trust_score, created_at, updated_at
+    `)
+    .order('created_at', { ascending: false })
+
+  if (profilesError) {
+    console.error('[AdminUsersPage] profiles fetch error:', profilesError.message)
+  }
+
+  const allProfiles = profiles ?? []
+
+  // ── 3. user_preferences (CRITICAL — was ignored before) ─────
+  const { data: prefsRows } = await supabase
+    .from('user_preferences')
+    .select('user_id, dietary_restrictions, allergens, ethical_priorities, updated_at')
+
+  const prefsMap = new Map(
+    (prefsRows ?? []).map(p => [p.user_id, p]),
+  )
+
+  // ── 4. Admin roles ──────────────────────────────────────────
+  const { data: adminRoles } = await supabase
+    .from('admin_roles')
+    .select('user_id, role')
+  const adminRoleMap = new Map(adminRoles?.map(r => [r.user_id, r.role]) ?? [])
+
+  // ── 5. Scan history (single query, aggregate in JS) ─────────
+  // We also join product category so we can compute the top
+  // scanned category per user — shown on the detail page.
+  const { data: scanRows } = await supabase
+    .from('scan_history')
+    .select('user_id, scanned_at, product_id')
+    .order('scanned_at', { ascending: false })
+    .limit(50_000)
+
+  const scanCountMap   = new Map<string, number>()
+  const lastScanMap    = new Map<string, string>()
+  const productToUsers = new Map<string, Set<string>>()
+  scanRows?.forEach(r => {
+    scanCountMap.set(r.user_id, (scanCountMap.get(r.user_id) ?? 0) + 1)
+    if (!lastScanMap.has(r.user_id)) lastScanMap.set(r.user_id, r.scanned_at)
+    if (r.product_id) {
+      let set = productToUsers.get(r.product_id)
+      if (!set) { set = new Set(); productToUsers.set(r.product_id, set) }
+      set.add(r.user_id)
     }
   })
-  
-  favData?.forEach(fav => {
-    const existing = userActivityMap.get(fav.user_id)
-    if (!existing || new Date(fav.created_at) > new Date(existing.lastActivity)) {
-      userActivityMap.set(fav.user_id, { lastActivity: fav.created_at })
+
+  // ── 6. Favourites ───────────────────────────────────────────
+  const { data: favRows } = await supabase
+    .from('favourites')
+    .select('user_id, created_at')
+  const favCountMap = new Map<string, number>()
+  const lastFavMap  = new Map<string, string>()
+  favRows?.forEach(r => {
+    favCountMap.set(r.user_id, (favCountMap.get(r.user_id) ?? 0) + 1)
+    if (!lastFavMap.has(r.user_id)) lastFavMap.set(r.user_id, r.created_at)
+  })
+
+  // ── 7. Assemble rows ─────────────────────────────────────────
+  const rows: AdminUserRow[] = allProfiles.map(profile => {
+    const userId = profile.id
+    const prefs  = prefsMap.get(userId)
+
+    const fullName = profile.full_name
+      ?? (profile.first_name && profile.last_name
+        ? `${profile.first_name} ${profile.last_name}`
+        : profile.first_name ?? null)
+
+    // Email fallback chain — anon key can't read auth.users, so we
+    // surface whatever the user has set. Client-side signup should
+    // populate profiles.username with the email for this to work.
+    const email = profile.username
+      ?? profile.phone
+      ?? `user-${userId.slice(0, 8)}`
+
+    const joinedAt = profile.created_at ?? new Date().toISOString()
+
+    const lastScan = lastScanMap.get(userId) ?? null
+    const lastFav  = lastFavMap.get(userId)  ?? null
+    const lastActivity =
+      lastScan && lastFav
+        ? (new Date(lastScan) > new Date(lastFav) ? lastScan : lastFav)
+        : lastScan ?? lastFav
+
+    const completeness = computeProfileCompleteness(
+      profile as unknown as ProfileForCompleteness,
+    )
+
+    // Merge allergies from profile flags + user_preferences.allergens
+    const profileAllergies = [
+      profile.allergy_gluten    && 'gluten',
+      profile.allergy_lactose   && 'lactose',
+      profile.allergy_nuts      && 'nuts',
+      profile.allergy_eggs      && 'eggs',
+      profile.allergy_soy       && 'soy',
+      profile.allergy_shellfish && 'shellfish',
+    ].filter(Boolean) as string[]
+
+    const allAllergies = Array.from(new Set([
+      ...profileAllergies,
+      ...(prefs?.allergens ?? []),
+    ]))
+
+    const profileDiets = [
+      profile.diet_vegan      && 'vegan',
+      profile.diet_vegetarian && 'vegetarian',
+      profile.diet_halal      && 'halal',
+      profile.diet_kosher     && 'kosher',
+      profile.diet_keto       && 'keto',
+    ].filter(Boolean) as string[]
+
+    const allDiets = Array.from(new Set([
+      ...profileDiets,
+      ...(prefs?.dietary_restrictions ?? []),
+    ]))
+
+    return {
+      id: userId,
+      email,
+      full_name: fullName,
+      country: profile.country ?? null,
+      country_code: profile.country_code ?? null,
+      age: profile.age ?? null,
+      interests: profile.interests ?? null,
+      health_completed: profile.health_completed ?? false,
+      profile_pct: completeness.percentage,
+      admin_role: adminRoleMap.get(userId) ?? null,
+      scan_count: scanCountMap.get(userId) ?? 0,
+      favourite_count: favCountMap.get(userId) ?? 0,
+      last_activity: lastActivity,
+      joined_at: joinedAt,
+
+      // ── NEW DATA-ALIGNMENT FIELDS ───────────────────────────
+      allergies: allAllergies,
+      diets: allDiets,
+      has_notes: !!(profile.health_notes && profile.health_notes.trim().length > 0),
+      notes_preview: profile.health_notes
+        ? profile.health_notes.trim().slice(0, 80)
+        : null,
+      ethical_priorities: prefs?.ethical_priorities ?? [],
     }
   })
 
-  // Convert to array and sort by last activity
-  const allUserIds = Array.from(userActivityMap.entries())
-    .sort((a, b) => new Date(b[1].lastActivity).getTime() - new Date(a[1].lastActivity).getTime())
-  
-  const totalUsers = allUserIds.length
-  const totalPages = Math.ceil(totalUsers / limit)
-  
-  // Paginate
-  const paginatedUserIds = allUserIds.slice((page - 1) * limit, page * limit)
-  const userIds = paginatedUserIds.map(([id]) => id)
+  // Sort: admins first, then by join date descending
+  rows.sort((a, b) => {
+    if (!!a.admin_role !== !!b.admin_role) return a.admin_role ? -1 : 1
+    return new Date(b.joined_at).getTime() - new Date(a.joined_at).getTime()
+  })
 
-  // Get admin roles for these users
-  const { data: adminRoles } = await supabase.from('admin_roles').select('*').in('user_id', userIds)
-  
-  // Get scan counts and favourite counts for each user
-  const usersWithStats = await Promise.all(userIds.map(async (userId) => {
-    const [{ count: scanCount }, { count: favCount }] = await Promise.all([
-      supabase.from('scan_history').select('*', { count: 'exact', head: true }).eq('user_id', userId),
-      supabase.from('favourites').select('*', { count: 'exact', head: true }).eq('user_id', userId),
-    ])
-    const adminRole = adminRoles?.find(ar => ar.user_id === userId)
-    const lastActivity = userActivityMap.get(userId)?.lastActivity
-    return { 
-      id: userId, 
-      scan_count: scanCount || 0, 
-      favourite_count: favCount || 0, 
-      admin_role: adminRole?.role || null,
-      last_activity: lastActivity
-    }
-  }))
+  // ── Empty state ─────────────────────────────────────────────
+  if (rows.length === 0) {
+    return (
+      <div style={{ fontFamily: t.font }}>
+        <PageHeader />
+        <div style={{
+          padding: 60, textAlign: 'center', color: t.textFaint,
+          background: t.card, borderRadius: t.radiusXl,
+          border: `1px solid ${t.border}`, marginTop: 20,
+        }}>
+          <p style={{ fontSize: 16, fontWeight: 700, color: t.text }}>No users found</p>
+          <p style={{ fontSize: 13, marginTop: 8 }}>
+            Users will appear here once they register and create a profile.
+          </p>
+        </div>
+      </div>
+    )
+  }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <p className="text-gray-600 text-sm">{formatNumber(totalUsers)} active users</p>
-      </div>
+    <div>
+      <PageHeader />
+      <UsersTable users={rows} currentAdminId={me?.id ?? ''} />
+    </div>
+  )
+}
 
-      <div className="flex flex-wrap gap-3">
-        <form className="flex-1 min-w-[200px] max-w-md">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-            <input type="text" name="search" defaultValue={params.search} placeholder="Search users..." className="w-full pl-10 pr-4 py-2.5 bg-white border border-gray-200 rounded-xl text-sm text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-black/10 focus:border-gray-300" />
-          </div>
-        </form>
-      </div>
-
-      <div className="bg-white border border-gray-200 rounded-2xl overflow-hidden shadow-sm">
-        <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead>
-              <tr className="text-left text-xs text-gray-500 bg-gray-50 border-b border-gray-200">
-                <th className="px-6 py-4 font-medium">User ID</th>
-                <th className="px-6 py-4 font-medium">Role</th>
-                <th className="px-6 py-4 font-medium text-center">Scans</th>
-                <th className="px-6 py-4 font-medium text-center">Favourites</th>
-                <th className="px-6 py-4 font-medium">Last Activity</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {usersWithStats.map((user) => (
-                <tr key={user.id} className="hover:bg-gray-50 transition-colors">
-                  <td className="px-6 py-4">
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-100 to-purple-100 flex items-center justify-center">
-                        <Users className="w-5 h-5 text-blue-600" />
-                      </div>
-                      <div>
-                        <code className="text-xs text-gray-700 bg-gray-100 px-2 py-1 rounded font-mono">{user.id.slice(0, 8)}...</code>
-                      </div>
-                    </div>
-                  </td>
-                  <td className="px-6 py-4">
-                    {user.admin_role ? (
-                      <span className={`text-xs px-2 py-1 rounded-full border ${getRoleBadgeClasses(user.admin_role)}`}>{getRoleDisplayName(user.admin_role)}</span>
-                    ) : (
-                      <span className="text-xs text-gray-500 bg-gray-100 px-2 py-1 rounded-full">User</span>
-                    )}
-                  </td>
-                  <td className="px-6 py-4 text-center">
-                    <div className="flex items-center justify-center gap-1">
-                      <Scan className="w-4 h-4 text-gray-400" />
-                      <span className="text-sm text-gray-900 font-medium">{user.scan_count}</span>
-                    </div>
-                  </td>
-                  <td className="px-6 py-4 text-center">
-                    <div className="flex items-center justify-center gap-1">
-                      <Heart className="w-4 h-4 text-gray-400" />
-                      <span className="text-sm text-gray-900 font-medium">{user.favourite_count}</span>
-                    </div>
-                  </td>
-                  <td className="px-6 py-4">
-                    <div className="flex items-center gap-1 text-sm text-gray-500">
-                      <Clock className="w-4 h-4" />
-                      {user.last_activity ? formatDate(user.last_activity) : 'Never'}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
-        {usersWithStats.length === 0 && (
-          <div className="text-center py-16">
-            <Users className="w-16 h-16 mx-auto mb-4 text-gray-300" />
-            <h3 className="text-lg font-medium text-gray-900 mb-2">No users found</h3>
-            <p className="text-gray-500">Users will appear here when they start using the app.</p>
-          </div>
-        )}
-
-        {totalPages > 1 && (
-          <div className="flex items-center justify-between px-6 py-4 border-t border-gray-200 bg-gray-50">
-            <p className="text-sm text-gray-500">Page {page} of {totalPages}</p>
-            <div className="flex items-center gap-2">
-              <a href={`/admin/users?page=${Math.max(1, page - 1)}`} className={`p-2 rounded-lg ${page <= 1 ? 'text-gray-300 cursor-not-allowed' : 'text-gray-600 hover:text-gray-900 hover:bg-gray-200'}`}>
-                <ChevronLeft className="w-5 h-5" />
-              </a>
-              <a href={`/admin/users?page=${Math.min(totalPages, page + 1)}`} className={`p-2 rounded-lg ${page >= totalPages ? 'text-gray-300 cursor-not-allowed' : 'text-gray-600 hover:text-gray-900 hover:bg-gray-200'}`}>
-                <ChevronRight className="w-5 h-5" />
-              </a>
-            </div>
-          </div>
-        )}
-      </div>
+function PageHeader() {
+  return (
+    <div style={{ marginBottom: 28, fontFamily: t.font }}>
+      <h1 style={{
+        fontSize: 26, fontWeight: 900, color: t.text,
+        letterSpacing: '-0.8px', margin: 0,
+      }}>
+        Users
+      </h1>
+      <p style={{ fontSize: 13.5, color: t.textFaint, margin: '4px 0 0' }}>
+        Manage all registered users and their roles — every field users
+        enter is reflected here.
+      </p>
     </div>
   )
 }

@@ -1,30 +1,15 @@
 // FILE: src/lib/pipeline/data-normalizer.ts
-// Step 1 of the data pipeline: normalize raw product data into a clean shape
 
-export interface RawProductData {
-  // From OpenFoodFacts or any external source
-  code?: string
-  product_name?: string
-  brands?: string
-  categories?: string
-  countries?: string
-  manufacturing_places?: string
-  origins?: string
-  image_url?: string
-  image_front_url?: string
-  image_front_small_url?: string
-  ingredients_text?: string
-  allergens_tags?: string[]
-  allergens?: string
-  labels_tags?: string[]
-  labels?: string
-  nutriments?: Record<string, number | string | undefined>
-  nova_group?: number
-  nutrition_grades?: string
-  ecoscore_grade?: string
-  quantity?: string
-  // Extended fields
-  [key: string]: unknown
+export interface NormalizedNutrition {
+  energy_kcal: number | null
+  fat: number | null
+  saturated_fat: number | null
+  carbohydrates: number | null
+  sugars: number | null
+  fiber: number | null
+  proteins: number | null
+  salt: number | null         // grams
+  sodium: number | null       // grams (NOT mg — the UI multiplies by 1000 for display)
 }
 
 export interface NormalizedProduct {
@@ -52,105 +37,56 @@ export interface NormalizedProduct {
   external_source: string
 }
 
-export interface NormalizedNutrition {
-  energy_kcal: number | null
-  fat: number | null
-  saturated_fat: number | null
-  carbohydrates: number | null
-  sugars: number | null
-  fiber: number | null
-  proteins: number | null
-  salt: number | null
-  sodium: number | null
+export interface RawProductData {
+  product_name?: string
+  brands?: string
+  categories?: string
+  image_url?: string
+  image_front_url?: string
+  origins?: string
+  countries?: string
+  manufacturing_places?: string
+  ingredients_text?: string
+  allergens_tags?: string[]
+  allergens?: string
+  labels_tags?: string[]
+  nutriments?: Record<string, number | string | undefined>
+  nova_group?: number | string
+  nutrition_grades?: string
+  ecoscore_grade?: string
+  quantity?: string
 }
 
-// ── Country code → name lookup ────────────────────────────────────────────
+// ── Helpers ────────────────────────────────────────────────────────────────
 
-const COUNTRY_MAP: Record<string, string> = {
-  en: '', fr: '', // language codes to skip
-  'en:france': 'France', 'en:united-states': 'United States', 'en:germany': 'Germany',
-  'en:united-kingdom': 'United Kingdom', 'en:morocco': 'Morocco', 'en:spain': 'Spain',
-  'en:italy': 'Italy', 'en:netherlands': 'Netherlands', 'en:belgium': 'Belgium',
-  'en:canada': 'Canada', 'en:china': 'China', 'en:india': 'India',
-  'en:japan': 'Japan', 'en:turkey': 'Turkey', 'en:brazil': 'Brazil',
-  'en:australia': 'Australia', 'en:switzerland': 'Switzerland',
-  'en:portugal': 'Portugal', 'en:poland': 'Poland', 'en:austria': 'Austria',
+function extractCountry(value: string | undefined): string | null {
+  if (!value) return null
+  return value.split(',')[0]?.trim() || null
 }
 
-function extractCountry(raw: string | undefined): string | null {
-  if (!raw) return null
-  const cleaned = raw.toLowerCase().trim()
-
-  // Check direct mapping
-  if (COUNTRY_MAP[cleaned] !== undefined) {
-    return COUNTRY_MAP[cleaned] || null
-  }
-
-  // Try "en:country-name" format
-  const enMatch = cleaned.match(/^en:(.+)$/)
-  if (enMatch) {
-    return enMatch[1]
-      .split('-')
-      .map(w => w.charAt(0).toUpperCase() + w.slice(1))
-      .join(' ')
-  }
-
-  // Take first comma-separated value, strip tags
-  const first = raw.split(',')[0].trim()
-  if (first.length > 1 && first.length < 50) {
-    return first.replace(/^en:/i, '').replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
-  }
-
-  return null
+function parseIngredients(text: string | undefined): string[] {
+  if (!text) return []
+  return text
+    .split(/[,;]/)
+    .map(s => s.trim().replace(/^[_*\s]+|[_*\s]+$/g, ''))
+    .filter(Boolean)
 }
 
-// ── Ingredient parsing ────────────────────────────────────────────────────
-
-function parseIngredients(raw: string | undefined): string[] {
-  if (!raw || raw.trim().length === 0) return []
-
-  return raw
-    .replace(/_/g, ' ')           // OFF uses underscores
-    .replace(/\([^)]*\)/g, '')    // remove parenthetical sub-ingredients
-    .split(/[,;]/)                // split on comma or semicolon
-    .map(i => i.trim())
-    .filter(i => i.length > 1 && i.length < 100)
-    .map(i => {
-      // Capitalize first letter
-      return i.charAt(0).toUpperCase() + i.slice(1).toLowerCase()
-    })
+function parseAllergens(tags: string[] | undefined, fallback: string | undefined): string[] {
+  if (tags?.length) {
+    return tags.map(t => t.replace(/^en:/, '').replace(/-/g, ' ').trim()).filter(Boolean)
+  }
+  if (fallback) {
+    return fallback.split(',').map(s => s.trim()).filter(Boolean)
+  }
+  return []
 }
 
-// ── Allergen parsing ──────────────────────────────────────────────────────
-
-function parseAllergens(tags: string[] | undefined, text: string | undefined): string[] {
-  const result = new Set<string>()
-
-  if (tags) {
-    tags.forEach(tag => {
-      const cleaned = tag.replace(/^en:/i, '').replace(/-/g, ' ').trim()
-      if (cleaned.length > 0) result.add(cleaned.charAt(0).toUpperCase() + cleaned.slice(1))
-    })
-  }
-
-  if (text) {
-    text.split(',').forEach(a => {
-      const cleaned = a.trim()
-      if (cleaned.length > 1) result.add(cleaned.charAt(0).toUpperCase() + cleaned.slice(1))
-    })
-  }
-
-  return Array.from(result)
-}
-
-// ── Label / certification parsing ─────────────────────────────────────────
-
-function parseCertifications(tags: string[] | undefined): string[] {
-  if (!tags) return []
+function parseCertifications(tags: string[]): string[] {
+  const known = ['organic', 'bio', 'fair-trade', 'rainforest', 'halal', 'kosher', 'vegan', 'vegetarian', 'gluten-free']
   return tags
-    .map(t => t.replace(/^en:/i, '').replace(/-/g, ' ').trim())
-    .filter(t => t.length > 1)
-    .map(t => t.charAt(0).toUpperCase() + t.slice(1))
+    .map(t => t.replace(/^en:/, '').replace(/-/g, ' ').trim())
+    .filter(t => known.some(k => t.toLowerCase().includes(k)))
 }
 
 function hasLabel(tags: string[] | undefined, keywords: string[]): boolean {
@@ -167,6 +103,22 @@ function toNum(val: unknown): number | null {
   return isNaN(n) ? null : Math.round(n * 100) / 100
 }
 
+/**
+ * Read a nutrient from OFF, trying multiple field shapes in priority order.
+ * This is the FIX for issue #2 — OFF records inconsistently use
+ * `<nutrient>_100g`, `<nutrient>_value`, or the bare key.
+ */
+function readNutrient(
+  nutriments: Record<string, unknown>,
+  ...keys: string[]
+): number | null {
+  for (const key of keys) {
+    const v = toNum(nutriments[key])
+    if (v !== null) return v
+  }
+  return null
+}
+
 function extractNutrition(nutriments: Record<string, unknown> | undefined): NormalizedNutrition {
   if (!nutriments) {
     return {
@@ -175,17 +127,80 @@ function extractNutrition(nutriments: Record<string, unknown> | undefined): Norm
     }
   }
 
-  // OFF stores per-100g values with _100g suffix
+  const energy_kcal = readNutrient(nutriments,
+    'energy-kcal_100g', 'energy_kcal_100g',
+    'energy-kcal_value', 'energy_kcal_value',
+    'energy-kcal', 'energy_kcal',
+    // Energy in kJ — convert to kcal (÷ 4.184)
+  )
+  // If still null, try kJ and convert
+  const energyFinal = energy_kcal ?? (() => {
+    const kj = readNutrient(nutriments, 'energy_100g', 'energy_value', 'energy')
+    return kj !== null ? Math.round((kj / 4.184) * 100) / 100 : null
+  })()
+
+  const fat = readNutrient(nutriments,
+    'fat_100g', 'fat_value', 'fat',
+  )
+
+  const saturated_fat = readNutrient(nutriments,
+    'saturated-fat_100g', 'saturated_fat_100g',
+    'saturated-fat_value', 'saturated_fat_value',
+    'saturated-fat', 'saturated_fat',
+  )
+
+  // ── FIX #2: multiple carbs field variants ────────────────
+  const carbohydrates = readNutrient(nutriments,
+    'carbohydrates_100g',
+    'carbohydrates_value',
+    'carbohydrates',
+  )
+
+  const sugars = readNutrient(nutriments,
+    'sugars_100g', 'sugars_value', 'sugars',
+  )
+
+  const fiber = readNutrient(nutriments,
+    'fiber_100g', 'fiber_value', 'fiber',
+    'fibers_100g', 'fibers_value', 'fibers', // British spelling
+  )
+
+  const proteins = readNutrient(nutriments,
+    'proteins_100g', 'proteins_value', 'proteins',
+    'protein_100g', 'protein_value', 'protein',
+  )
+
+  const saltRaw = readNutrient(nutriments,
+    'salt_100g', 'salt_value', 'salt',
+  )
+
+  const sodiumRaw = readNutrient(nutriments,
+    'sodium_100g', 'sodium_value', 'sodium',
+  )
+
+  // ── FIX #2: derive sodium from salt (or salt from sodium) ──
+  // OFF convention: sodium_g = salt_g / 2.5
+  // If we have one but not the other, derive it.
+  let salt = saltRaw
+  let sodium = sodiumRaw
+
+  if (sodium === null && salt !== null) {
+    sodium = Math.round((salt / 2.5) * 100) / 100
+  }
+  if (salt === null && sodium !== null) {
+    salt = Math.round(sodium * 2.5 * 100) / 100
+  }
+
   return {
-    energy_kcal:   toNum(nutriments['energy-kcal_100g'] ?? nutriments['energy_100g']),
-    fat:           toNum(nutriments['fat_100g']),
-    saturated_fat: toNum(nutriments['saturated-fat_100g']),
-    carbohydrates: toNum(nutriments['carbohydrates_100g']),
-    sugars:        toNum(nutriments['sugars_100g']),
-    fiber:         toNum(nutriments['fiber_100g']),
-    proteins:      toNum(nutriments['proteins_100g']),
-    salt:          toNum(nutriments['salt_100g']),
-    sodium:        toNum(nutriments['sodium_100g']),
+    energy_kcal: energyFinal,
+    fat,
+    saturated_fat,
+    carbohydrates,
+    sugars,
+    fiber,
+    proteins,
+    salt,
+    sodium,
   }
 }
 

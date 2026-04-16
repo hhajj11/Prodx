@@ -1,22 +1,32 @@
 'use client'
 // FILE: src/components/product/product-page-client.tsx
-// v4 — Premium product intelligence dashboard
-// New: portion switcher, additive codes, supply chain map, trust explanation, better recs
+// v6 — Nutrition bars always render when data exists (DEFAULT_NUTRITION_THRESHOLDS),
+//      English-first display, minor UI polish.
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import Link from 'next/link'
 import {
-  ArrowLeft, Package, MapPin, Factory, AlertTriangle, Leaf, Scale,
-  CheckCircle, AlertCircle, Shield, ShieldCheck, ShieldAlert, ShieldX,
-  Activity, TrendingUp, Heart, User, Lock, Globe, ChevronDown, ChevronUp,
-  FlaskConical, Scan, Search, ArrowRight, Info, Award, ExternalLink,
-  Truck, Store, Eye, Sparkles, Zap, Weight, Droplets,
+  ArrowLeft, Package, MapPin, AlertTriangle, AlertCircle,
+  CheckCircle, Shield, ShieldCheck, ShieldAlert, ShieldX,
+  TrendingUp, Heart, User, Globe, ChevronDown, ChevronUp,
+  FlaskConical, Scan, Search, ArrowRight, Award, Sparkles,
 } from 'lucide-react'
 import { AddToFavouritesButton } from './add-to-favourites'
 import { AIInsightsPanel } from './ai-insights-panel'
 import { SupplyChainMap } from './supply-chain-map'
+import {
+  ProductWarningBanner,
+  buildProductWarnings,
+  InfoGroupHeader,
+  NutritionScoreBadge,
+  NovaExplainerCard,
+  SustainabilityCard,
+  OriginDetailsCard,
+  IdentityCard,
+} from './product-sections'
+import { AlternativesSection } from './alternatives-section'
 
-// ── Types ─────────────────────────────────────────────────────────────────
+// ── Types ──────────────────────────────────────────────────────────────────
 
 type Tab = 'for-you' | 'origin' | 'recommendations'
 type Verdict = 'avoid' | 'caution' | 'good'
@@ -38,6 +48,17 @@ interface ClientProps {
     storage_instructions: string | null; usage_instructions: string | null
     warnings: string | null; age_restriction: number | null
     external_source: string | null; external_url: string | null
+    nutriscore_grade?: string | null
+    nutriscore_score?: number | null
+    ecoscore_grade?: string | null
+    ecoscore_score?: number | null
+    nova_group?: number | null
+    countries_sold?: string[] | null
+    transformation_country?: string | null
+    estimated_co2?: number | null
+    transport_distance_km?: number | null
+    environmental_impact_score?: number | null
+    environmental_methodology?: string | null
   }
   health: {
     score: number; grade: string; gradeBg: string; gradeLabel: string
@@ -51,7 +72,7 @@ interface ClientProps {
   suit: { id: string; label: string; icon: string; status: string; reason: string; relevantToUser: boolean }[]
   ingAnalysis: { name: string; risk: string; role: string; healthImpact: string; isAdditive: boolean; eNumber?: string }[]
   ingStats: { total: number; high: number; moderate: number; low: number; additives: number; sugars: number; highRisk: string[]; highRiskAdditives: string[] }
-  nutrition: Record<string, number>
+  nutrition: Record<string, number | null | undefined>
   totalAdditives: number
   allHighRisk: string[]
   alternatives: any[]
@@ -70,9 +91,12 @@ interface ClientProps {
   mcname: string | null
 }
 
-// ── Constants ─────────────────────────────────────────────────────────────
+// ── Constants ──────────────────────────────────────────────────────────────
 
-const C = { safe: '#15803d', caution: '#b45309', danger: '#b91c1c', neutral: '#6b7280', accent: '#92400e', blue: '#1d4ed8' }
+const C = {
+  safe: '#15803d', caution: '#b45309', danger: '#b91c1c',
+  neutral: '#6b7280', accent: '#92400e', blue: '#1d4ed8',
+}
 
 const verdictConfig = {
   avoid:   { label: 'Avoid This Product', color: '#b91c1c', bg: '#fef2f2', border: '#fecaca', icon: <ShieldX size={18}/> },
@@ -80,7 +104,61 @@ const verdictConfig = {
   good:    { label: 'Good Fit For You',   color: '#15803d', bg: '#f0fdf4', border: '#bbf7d0', icon: <ShieldCheck size={18}/> },
 }
 
-// Additive info — E-code → common name + category
+// ── Nutrition defaults — used when health pipeline has no metric for a nutrient
+// Each entry: { dailyRef: reference max per 100g, thresholds: [low, medium], unit }
+const DEFAULT_NUTRITION_THRESHOLDS: Record<string, {
+  low: number; medium: number; unit: string
+  levelLabel: (v: number) => string; color: (v: number) => string
+}> = {
+  energy_kcal: {
+    low: 150, medium: 350, unit: 'kcal',
+    levelLabel: v => v < 150 ? 'Low cal' : v < 350 ? 'Medium' : 'High cal',
+    color: v => v < 150 ? C.safe : v < 350 ? C.caution : C.danger,
+  },
+  fat: {
+    low: 3, medium: 17.5, unit: 'g',
+    levelLabel: v => v < 3 ? 'Low fat' : v < 17.5 ? 'Medium' : 'High fat',
+    color: v => v < 3 ? C.safe : v < 17.5 ? C.caution : C.danger,
+  },
+  saturated_fat: {
+    low: 1.5, medium: 5, unit: 'g',
+    levelLabel: v => v < 1.5 ? 'Low' : v < 5 ? 'Medium' : 'High',
+    color: v => v < 1.5 ? C.safe : v < 5 ? C.caution : C.danger,
+  },
+  carbohydrates: {
+    low: 10, medium: 40, unit: 'g',
+    levelLabel: v => v < 10 ? 'Low carb' : v < 40 ? 'Medium' : 'High carb',
+    color: v => v < 10 ? C.safe : v < 40 ? C.caution : C.danger,
+  },
+  sugars: {
+    low: 5, medium: 12.5, unit: 'g',
+    levelLabel: v => v < 5 ? 'Low sugar' : v < 12.5 ? 'Medium' : 'High sugar',
+    color: v => v < 5 ? C.safe : v < 12.5 ? C.caution : C.danger,
+  },
+  fiber: {
+    low: 3, medium: 6, unit: 'g',
+    levelLabel: v => v >= 6 ? 'High fibre' : v >= 3 ? 'Good' : 'Low fibre',
+    color: v => v >= 6 ? C.safe : v >= 3 ? C.caution : '#9a8f82',
+  },
+  proteins: {
+    low: 5, medium: 12, unit: 'g',
+    levelLabel: v => v >= 12 ? 'High protein' : v >= 5 ? 'Good' : 'Low protein',
+    color: v => v >= 12 ? C.safe : v >= 5 ? C.caution : '#9a8f82',
+  },
+  salt: {
+    low: 0.3, medium: 1.5, unit: 'g',
+    levelLabel: v => v < 0.3 ? 'Low salt' : v < 1.5 ? 'Medium' : 'High salt',
+    color: v => v < 0.3 ? C.safe : v < 1.5 ? C.caution : C.danger,
+  },
+  sodium: {
+    // sodium is stored in g, displayed in mg
+    low: 0.12, medium: 0.6, unit: 'mg',
+    levelLabel: v => v < 0.12 ? 'Low sodium' : v < 0.6 ? 'Medium' : 'High sodium',
+    color: v => v < 0.12 ? C.safe : v < 0.6 ? C.caution : C.danger,
+  },
+}
+
+// E-code additive info
 const ADDITIVE_NAMES: Record<string, { name: string; category: string }> = {
   'E100': { name: 'Curcumin', category: 'Colour' }, 'E101': { name: 'Riboflavin', category: 'Colour' },
   'E102': { name: 'Tartrazine', category: 'Colour' }, 'E104': { name: 'Quinoline Yellow', category: 'Colour' },
@@ -99,13 +177,9 @@ const ADDITIVE_NAMES: Record<string, { name: string; category: string }> = {
   'E320': { name: 'BHA', category: 'Antioxidant' }, 'E321': { name: 'BHT', category: 'Antioxidant' },
   'E407': { name: 'Carrageenan', category: 'Stabiliser' }, 'E412': { name: 'Guar Gum', category: 'Thickener' },
   'E415': { name: 'Xanthan Gum', category: 'Thickener' }, 'E420': { name: 'Sorbitol', category: 'Sweetener' },
-  'E421': { name: 'Mannitol', category: 'Sweetener' }, 'E450': { name: 'Diphosphates', category: 'Emulsifier' },
-  'E451': { name: 'Triphosphates', category: 'Emulsifier' }, 'E471': { name: 'Mono- & Diglycerides', category: 'Emulsifier' },
-  'E476': { name: 'Polyglycerol Polyricinoleate', category: 'Emulsifier' }, 'E500': { name: 'Sodium Carbonates', category: 'Raising Agent' },
-  'E503': { name: 'Ammonium Carbonates', category: 'Raising Agent' }, 'E621': { name: 'Monosodium Glutamate', category: 'Flavour Enhancer' },
-  'E627': { name: 'Disodium Guanylate', category: 'Flavour Enhancer' }, 'E631': { name: 'Disodium Inosinate', category: 'Flavour Enhancer' },
+  'E471': { name: 'Mono- & Diglycerides', category: 'Emulsifier' }, 'E476': { name: 'Polyglycerol Polyricinoleate', category: 'Emulsifier' },
+  'E500': { name: 'Sodium Carbonates', category: 'Raising Agent' }, 'E621': { name: 'Monosodium Glutamate', category: 'Flavour Enhancer' },
   'E950': { name: 'Acesulfame K', category: 'Sweetener' }, 'E951': { name: 'Aspartame', category: 'Sweetener' },
-  'E952': { name: 'Cyclamate', category: 'Sweetener' }, 'E953': { name: 'Isomalt', category: 'Sweetener' },
   'E954': { name: 'Saccharin', category: 'Sweetener' }, 'E955': { name: 'Sucralose', category: 'Sweetener' },
   'E960': { name: 'Steviol Glycosides', category: 'Sweetener' },
 }
@@ -126,36 +200,35 @@ function suitColor(s: string) { return s === 'safe' ? C.safe : s === 'caution' ?
 function suitBg(s: string)    { return s === 'safe' ? '#f0fdf4' : s === 'caution' ? '#fffbeb' : s === 'avoid' ? '#fef2f2' : '#f9fafb' }
 function suitBorder(s: string){ return s === 'safe' ? '#bbf7d0' : s === 'caution' ? '#fde68a' : s === 'avoid' ? '#fecaca' : '#e5e7eb' }
 
-function fmt(n: number | undefined, decimals = 2): string {
+function fmt(n: number | null | undefined, decimals = 2): string {
   if (n === undefined || n === null) return '—'
   return parseFloat(n.toFixed(decimals)).toString()
 }
 
 function SourceBadge({ source }: { source: SourceType }) {
   const cfg = {
-    verified: { l: 'Verified', c: C.safe,    bg: '#f0fdf4' },
-    rule:     { l: 'Rule-based', c: C.blue,  bg: '#eff6ff' },
-    estimated:{ l: 'Estimated', c: C.neutral, bg: '#f9fafb' },
+    verified:  { l: 'Verified',   c: C.safe,    bg: '#f0fdf4' },
+    rule:      { l: 'Rule-based', c: C.blue,    bg: '#eff6ff' },
+    estimated: { l: 'Estimated',  c: C.neutral, bg: '#f9fafb' },
   }[source]
   return <span style={{ padding: '1px 7px', borderRadius: 100, fontSize: 9, fontWeight: 700, background: cfg.bg, color: cfg.c, letterSpacing: '.03em', flexShrink: 0 }}>{cfg.l}</span>
 }
 
-// ── NUTRITION SECTION ──────────────────────────────────────────────────────
+// ══════════════════════════════════════════════════════════════════════════
+// NUTRITION SECTION — bars always render when data exists
+// ══════════════════════════════════════════════════════════════════════════
 
-function NutritionSection({ nutrition, health, product }: { nutrition: Record<string, number>; health: any; product: any }) {
+function NutritionSection({ nutrition, health, product }: {
+  nutrition: Record<string, number | null | undefined>
+  health: any
+  product: any
+}) {
   const [portion, setPortion] = useState<Portion>('100g')
 
-  // Detect liquid vs solid
   const isLiquid = !!(product.volume && product.volume_unit?.toLowerCase().includes('ml'))
   const unitLabel = isLiquid ? 'ml' : 'g'
-  const baseQty = 100 // per 100g or 100ml
-
-  // Product total
-  const totalQty = isLiquid
-    ? (product.volume ?? null)
-    : (product.weight ?? null)
-
-  // Serving size (estimate if not provided: 30g for solid, 250ml for liquid)
+  const baseQty = 100
+  const totalQty = isLiquid ? (product.volume ?? null) : (product.weight ?? null)
   const servingQty = isLiquid ? 250 : 30
 
   const multiplier: number =
@@ -168,108 +241,160 @@ function NutritionSection({ nutrition, health, product }: { nutrition: Record<st
     : portion === 'serving' ? `Per serving (~${servingQty}${unitLabel})`
     : totalQty ? `Per full product (${totalQty}${unitLabel})` : `Per full product`
 
-  const nutrRows: { key: string; label: string; unit: string; isEnergy?: boolean }[] = [
-    { key: 'energy_kcal', label: 'Calories', unit: 'kcal', isEnergy: true },
-    { key: 'carbohydrates', label: 'Carbs', unit: 'g' },
-    { key: 'sugars', label: 'Sugar', unit: 'g' },
-    { key: 'fat', label: 'Fat', unit: 'g' },
-    { key: 'saturated_fat', label: 'Sat. Fat', unit: 'g' },
-    { key: 'fiber', label: 'Fiber', unit: 'g' },
-    { key: 'proteins', label: 'Protein', unit: 'g' },
-    { key: 'salt', label: 'Salt', unit: 'g' },
-    { key: 'sodium', label: 'Sodium', unit: 'mg' },
+  const nutrRows = [
+    { key: 'energy_kcal',   label: 'Calories',      unit: 'kcal' },
+    { key: 'fat',           label: 'Fat',           unit: 'g' },
+    { key: 'saturated_fat', label: 'Saturated Fat', unit: 'g' },
+    { key: 'carbohydrates', label: 'Carbs',         unit: 'g' },
+    { key: 'sugars',        label: 'Sugars',        unit: 'g' },
+    { key: 'fiber',         label: 'Fibre',         unit: 'g' },
+    { key: 'proteins',      label: 'Protein',       unit: 'g' },
+    { key: 'salt',          label: 'Salt',          unit: 'g' },
+    { key: 'sodium',        label: 'Sodium',        unit: 'mg' },
   ]
 
-  const available = nutrRows.filter(r => nutrition[r.key] !== undefined)
-  if (!available.length) return null
+  const hasAnyValue = nutrRows.some(r => {
+    const v = nutrition[r.key]
+    return typeof v === 'number' && !isNaN(v)
+  })
+  if (!hasAnyValue) return null
 
   return (
     <div className="card">
-      {/* Header + portion switcher */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
         <div>
           <div style={{ fontSize: 10, fontWeight: 800, color: '#9a8f82', letterSpacing: '.1em', textTransform: 'uppercase', marginBottom: 3, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Activity size={11}/> Nutrition Facts
+            <TrendingUp size={11}/> Nutrition
           </div>
-          <div style={{ fontSize: 15, fontWeight: 800 }}>
-            Nutritional Values
-            <span style={{ fontSize: 11, fontWeight: 600, color: '#9a8f82', marginLeft: 8 }}>{portionLabel}</span>
-          </div>
+          <div style={{ fontSize: 15, fontWeight: 800 }}>{portionLabel}</div>
         </div>
+
         {/* Portion switcher */}
-        <div style={{ display: 'flex', gap: 3, background: '#f5f2ee', padding: 3, borderRadius: 10, border: '1px solid #e8e3db' }}>
-          {([
-            { key: '100g', label: `100${unitLabel}` },
-            { key: 'serving', label: 'Serving' },
-            ...(totalQty ? [{ key: 'full', label: 'Full' }] : []),
-          ] as { key: Portion; label: string }[]).map(opt => (
-            <button key={opt.key} onClick={() => setPortion(opt.key)}
-              style={{ padding: '5px 12px', borderRadius: 8, border: 'none', fontFamily: 'inherit', fontSize: 11, fontWeight: 700, cursor: 'pointer', transition: 'all .15s', background: portion === opt.key ? '#0D0D0D' : 'transparent', color: portion === opt.key ? '#fff' : '#9a8f82' }}>
-              {opt.label}
-            </button>
-          ))}
+        <div style={{ display: 'flex', gap: 4, padding: 4, borderRadius: 10, background: '#faf8f5', border: '1px solid #ede8e0' }}>
+          {(['100g', 'serving', 'full'] as Portion[]).map(p => {
+            const disabled = p === 'full' && !totalQty
+            const labelText = p === '100g' ? `100${unitLabel}` : p === 'serving' ? 'Serving' : 'Full'
+            return (
+              <button
+                key={p}
+                disabled={disabled}
+                onClick={() => setPortion(p)}
+                style={{
+                  padding: '6px 12px', borderRadius: 7, border: 'none', fontFamily: 'inherit',
+                  fontSize: 11, fontWeight: portion === p ? 800 : 600,
+                  cursor: disabled ? 'not-allowed' : 'pointer',
+                  background: portion === p ? '#1a1a1a' : 'transparent',
+                  color: portion === p ? '#fff' : disabled ? '#d4cfc8' : '#9a8f82',
+                  transition: 'all .2s', opacity: disabled ? 0.5 : 1,
+                }}
+              >
+                {labelText}
+              </button>
+            )
+          })}
         </div>
       </div>
 
-      {/* Nutrition grid */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-        {available.map((row) => {
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        {nutrRows.map(row => {
           const rawVal = nutrition[row.key]
-          const val = rawVal * (row.key === 'sodium' ? multiplier * 1000 : multiplier)
-          const metric = health.metrics.find((m: any) => m.label === row.label)
-          const color = metric?.color ?? '#9a8f82'
-          const levelLabel = metric?.levelLabel ?? ''
-          const pct = metric ? Math.min(100, (rawVal / (metric.label === 'Calories' ? 500 : 30)) * 100) : 0
+          const hasValue = typeof rawVal === 'number' && !isNaN(rawVal)
+
+          // For display, sodium is stored in g but shown in mg
+          const displayVal = hasValue
+            ? rawVal! * (row.key === 'sodium' ? multiplier * 1000 : multiplier)
+            : null
+
+          // Try health.metrics first, fall back to DEFAULT_NUTRITION_THRESHOLDS
+          const pipelineMetric = health.metrics.find((m: any) => m.label === row.label)
+          const defaultThreshold = DEFAULT_NUTRITION_THRESHOLDS[row.key]
+
+          let color = '#9a8f82'
+          let levelLabel = ''
+          let pct = 0
+
+          if (hasValue && rawVal !== null && rawVal !== undefined) {
+            if (pipelineMetric?.color) {
+              color = pipelineMetric.color
+              levelLabel = pipelineMetric.levelLabel ?? ''
+              pct = Math.min(100, (rawVal / (pipelineMetric.label === 'Calories' ? 500 : 30)) * 100)
+            } else if (defaultThreshold) {
+              // Use default thresholds as fallback
+              color = defaultThreshold.color(rawVal)
+              levelLabel = defaultThreshold.levelLabel(rawVal)
+              // Calculate percentage bar relative to the "medium" threshold
+              const barRef = defaultThreshold.medium * 1.8 // bar fills at ~180% of medium
+              pct = Math.min(100, (rawVal / barRef) * 100)
+            }
+          }
 
           return (
-            <div key={row.key} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 14px', borderRadius: 12, background: '#faf8f5', border: '1px solid #ede8e0' }}>
-              <div style={{ width: 80, flexShrink: 0 }}>
-                <div style={{ fontSize: 9, fontWeight: 700, color: '#9a8f82', textTransform: 'uppercase', letterSpacing: '.04em' }}>{row.label}</div>
-                <div style={{ fontSize: 14, fontWeight: 900, color: metric ? color : '#1a1a1a', letterSpacing: '-0.3px' }}>
-                  {fmt(val)}<span style={{ fontSize: 11, fontWeight: 600, color: '#9a8f82', marginLeft: 2 }}>{row.unit}</span>
+            <div
+              key={row.key}
+              style={{
+                display: 'flex', alignItems: 'center', gap: 12,
+                padding: '10px 14px', borderRadius: 12,
+                background: hasValue ? '#faf8f5' : 'rgba(250,248,245,.5)',
+                border: '1px solid #ede8e0',
+                opacity: hasValue ? 1 : 0.55,
+              }}
+            >
+              <div style={{ width: 92, flexShrink: 0 }}>
+                <div style={{ fontSize: 9, fontWeight: 700, color: '#9a8f82', textTransform: 'uppercase', letterSpacing: '.04em' }}>
+                  {row.label}
+                </div>
+                <div style={{ fontSize: 14, fontWeight: 900, color: hasValue ? color : '#C8C4BE', letterSpacing: '-0.3px' }}>
+                  {hasValue ? (
+                    <>
+                      {fmt(displayVal)}
+                      <span style={{ fontSize: 11, fontWeight: 600, color: '#9a8f82', marginLeft: 2 }}>{row.unit}</span>
+                    </>
+                  ) : (
+                    <span style={{ fontSize: 13, fontWeight: 700, color: '#C8C4BE' }}>—</span>
+                  )}
                 </div>
               </div>
-              {metric && (
+
+              {/* Bar + level label — always shown when value exists */}
+              {hasValue && (pipelineMetric || defaultThreshold) ? (
                 <>
                   <div style={{ flex: 1, height: 5, background: '#ede8e0', borderRadius: 3, overflow: 'hidden' }}>
                     <div style={{ height: '100%', width: `${pct}%`, background: color, borderRadius: 3, transition: 'width .3s' }}/>
                   </div>
-                  <span style={{ fontSize: 10, fontWeight: 800, color, width: 56, textAlign: 'right', flexShrink: 0 }}>{levelLabel}</span>
+                  <span style={{ fontSize: 10, fontWeight: 800, color, width: 60, textAlign: 'right', flexShrink: 0 }}>
+                    {levelLabel}
+                  </span>
+                </>
+              ) : hasValue ? (
+                // Value exists but no threshold data — show bare bar at neutral
+                <>
+                  <div style={{ flex: 1, height: 5, background: '#ede8e0', borderRadius: 3 }}/>
+                  <span style={{ width: 60, flexShrink: 0 }}/>
+                </>
+              ) : (
+                <>
+                  <div style={{ flex: 1 }}/>
+                  <span style={{ fontSize: 10, fontWeight: 700, color: '#C8C4BE', width: 60, textAlign: 'right', flexShrink: 0, fontStyle: 'italic' }}>
+                    No data
+                  </span>
                 </>
               )}
-              {!metric && <div style={{ flex: 1 }}/>}
             </div>
           )
         })}
       </div>
-
-      {/* Grade badge */}
-      {health.hasData && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 12, padding: '10px 14px', borderRadius: 12, background: '#faf8f5', border: '1px solid #ede8e0' }}>
-          <div style={{ width: 36, height: 36, borderRadius: 10, background: health.gradeBg, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-            <span style={{ fontSize: 18, fontWeight: 900, color: '#fff' }}>{health.grade}</span>
-          </div>
-          <div>
-            <div style={{ fontSize: 12, fontWeight: 800, color: '#1a1a1a' }}>Health Grade: {health.gradeLabel}</div>
-            <div style={{ fontSize: 11, color: '#9a8f82' }}>{health.score}/100 · {health.processLabel}</div>
-          </div>
-          <div style={{ marginLeft: 'auto' }}>
-            <span style={{ padding: '3px 9px', borderRadius: 100, fontSize: 10, fontWeight: 700, background: health.processColor + '15', color: health.processColor, border: `1px solid ${health.processColor}25` }}>
-              {health.processedLevel === 'ultra' ? 'NOVA 4' : health.processedLevel === 'moderate' ? 'NOVA 3' : health.processedLevel === 'low' ? 'NOVA 2' : 'NOVA 1'}
-            </span>
-          </div>
-        </div>
-      )}
     </div>
   )
 }
 
-// ── INGREDIENTS & ADDITIVES ───────────────────────────────────────────────
+// ══════════════════════════════════════════════════════════════════════════
+// INGREDIENTS & ADDITIVES
+// ══════════════════════════════════════════════════════════════════════════
 
-function IngredientsSection({ ingAnalysis, ingStats, allHighRisk }: { ingAnalysis: any[]; ingStats: any; allHighRisk: string[] }) {
+function IngredientsSection({ ingAnalysis, ingStats, allHighRisk }: {
+  ingAnalysis: any[]; ingStats: any; allHighRisk: string[]
+}) {
   const [open, setOpen] = useState(false)
-
-  // Collect all E-numbers from analysis
   const additivesDetected = ingAnalysis.filter(a => a.isAdditive && a.eNumber)
   const allECodes = [...new Set([...allHighRisk, ...additivesDetected.map((a: any) => a.eNumber).filter(Boolean)])]
 
@@ -277,7 +402,9 @@ function IngredientsSection({ ingAnalysis, ingStats, allHighRisk }: { ingAnalysi
     <div className="card">
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: open ? 14 : 0 }}>
         <div>
-          <div style={{ fontSize: 10, fontWeight: 800, color: '#9a8f82', letterSpacing: '.1em', textTransform: 'uppercase', marginBottom: 3, display: 'flex', alignItems: 'center', gap: 6 }}><FlaskConical size={11}/> Ingredients & Additives</div>
+          <div style={{ fontSize: 10, fontWeight: 800, color: '#9a8f82', letterSpacing: '.1em', textTransform: 'uppercase', marginBottom: 3, display: 'flex', alignItems: 'center', gap: 6 }}>
+            <FlaskConical size={11}/> Ingredients & Additives
+          </div>
           <div style={{ fontSize: 14, fontWeight: 800 }}>
             {ingStats.total} ingredients ·{' '}
             {ingStats.high > 0
@@ -360,29 +487,24 @@ function IngredientsSection({ ingAnalysis, ingStats, allHighRisk }: { ingAnalysi
   )
 }
 
-// ── TRUST SCORE WITH EXPLANATION ──────────────────────────────────────────
+// ══════════════════════════════════════════════════════════════════════════
+// TRUST SCORE CARD
+// ══════════════════════════════════════════════════════════════════════════
 
-function TrustScoreCard({ trust, cfeit }: { trust: any; cfeit: any }) {
+function TrustScoreCard({ trust }: { trust: any }) {
   const [open, setOpen] = useState(false)
   const c = trust.total >= 80 ? C.safe : trust.total >= 60 ? C.caution : C.danger
   const lbl = trust.total >= 85 ? 'Excellent' : trust.total >= 70 ? 'Good' : trust.total >= 50 ? 'Moderate' : 'Low'
   const cc = (s: number) => s >= 80 ? C.safe : s >= 60 ? C.caution : C.danger
-
-  // Build human-readable trust explanation
-  const trustExplanation: { text: string; good: boolean }[] = []
   const comps = trust.components as Record<string, { score: number; weight: number; description: string }>
-  Object.entries(comps).forEach(([key, comp]) => {
-    if (comp.score >= 75) trustExplanation.push({ text: comp.description || `Good ${key} score`, good: true })
-    else if (comp.score < 50) trustExplanation.push({ text: comp.description || `Low ${key} score`, good: false })
-  })
-  const keyReasons = trust.reasons.slice(0, 4)
 
   return (
     <div className="card">
-      <div style={{ fontSize: 10, fontWeight: 800, color: '#9a8f82', letterSpacing: '.1em', textTransform: 'uppercase', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}><TrendingUp size={11}/> Trust</div>
+      <div style={{ fontSize: 10, fontWeight: 800, color: '#9a8f82', letterSpacing: '.1em', textTransform: 'uppercase', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
+        <TrendingUp size={11}/> Trust
+      </div>
       <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 14 }}>Trust Score</div>
 
-      {/* Score ring + verdict */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 16 }}>
         <div style={{ position: 'relative', width: 80, height: 80, flexShrink: 0 }}>
           <svg width="80" height="80" viewBox="0 0 80 80" style={{ transform: 'rotate(-90deg)' }}>
@@ -399,10 +521,9 @@ function TrustScoreCard({ trust, cfeit }: { trust: any; cfeit: any }) {
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '3px 9px', borderRadius: 100, background: c + '10', border: `1px solid ${c}30`, fontSize: 10, fontWeight: 700, color: c, marginBottom: 10 }}>
             {trust.total >= 80 ? '✓ Trusted' : trust.total >= 60 ? '⚠ Unverified' : '✗ At Risk'}
           </div>
-          {/* Why block */}
           <div style={{ fontSize: 11, fontWeight: 700, color: '#9a8f82', marginBottom: 6, textTransform: 'uppercase', letterSpacing: '.06em' }}>Why this score</div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {keyReasons.slice(0, 3).map((r: string, i: number) => (
+            {trust.reasons.slice(0, 3).map((r: string, i: number) => (
               <div key={i} style={{ display: 'flex', gap: 6, fontSize: 12, color: '#4a4540', lineHeight: 1.5 }}>
                 <span style={{ color: C.accent, flexShrink: 0 }}>→</span>{r}
               </div>
@@ -411,32 +532,65 @@ function TrustScoreCard({ trust, cfeit }: { trust: any; cfeit: any }) {
         </div>
       </div>
 
-      {/* Expandable breakdown */}
       <button onClick={() => setOpen(!open)} style={{ width: '100%', padding: '9px 14px', borderRadius: 10, background: '#faf8f5', border: '1px solid #ede8e0', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, fontSize: 11, fontWeight: 700, color: '#9a8f82', cursor: 'pointer', fontFamily: 'inherit' }}>
         {open ? <ChevronUp size={13}/> : <ChevronDown size={13}/>} {open ? 'Hide' : 'Show'} Full Breakdown
       </button>
 
       {open && (
-        <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid #ede8e0' }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {Object.entries(comps).map(([key, comp]: [string, any]) => (
-              <div key={key} style={{ padding: '10px 12px', borderRadius: 10, background: '#faf8f5', border: '1px solid #ede8e0' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 5 }}>
-                  <span style={{ fontSize: 11, fontWeight: 700, color: '#6b6059', textTransform: 'capitalize' }}>{key}</span>
-                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                    <span style={{ fontSize: 9, color: '#9a8f82' }}>Weight: {(comp.weight * 100).toFixed(0)}%</span>
-                    <span style={{ fontSize: 12, fontWeight: 900, color: cc(comp.score) }}>{comp.score}/100</span>
-                  </div>
+        <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid #ede8e0', display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {Object.entries(comps).map(([key, comp]: [string, any]) => (
+            <div key={key} style={{ padding: '10px 12px', borderRadius: 10, background: '#faf8f5', border: '1px solid #ede8e0' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 5 }}>
+                <span style={{ fontSize: 11, fontWeight: 700, color: '#6b6059', textTransform: 'capitalize' }}>{key}</span>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <span style={{ fontSize: 9, color: '#9a8f82' }}>Weight: {(comp.weight * 100).toFixed(0)}%</span>
+                  <span style={{ fontSize: 12, fontWeight: 900, color: cc(comp.score) }}>{comp.score}/100</span>
                 </div>
-                <div style={{ height: 4, background: '#ede8e0', borderRadius: 2, overflow: 'hidden', marginBottom: 4 }}>
-                  <div style={{ height: '100%', width: `${comp.score}%`, background: cc(comp.score), borderRadius: 2 }}/>
-                </div>
-                <div style={{ fontSize: 10, color: '#9a8f82' }}>{comp.description}</div>
               </div>
-            ))}
-          </div>
+              <div style={{ height: 4, background: '#ede8e0', borderRadius: 2, overflow: 'hidden', marginBottom: 4 }}>
+                <div style={{ height: '100%', width: `${comp.score}%`, background: cc(comp.score), borderRadius: 2 }}/>
+              </div>
+              <div style={{ fontSize: 10, color: '#9a8f82' }}>{comp.description}</div>
+            </div>
+          ))}
         </div>
       )}
+    </div>
+  )
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// COUNTERFEIT CARD
+// ══════════════════════════════════════════════════════════════════════════
+
+function CounterfeitCard({ cfeit }: { cfeit: any }) {
+  const col = cfeit.risk === 'low' ? C.safe : cfeit.risk === 'medium' ? C.caution : C.danger
+  const bg = cfeit.risk === 'low' ? '#f0fdf4' : cfeit.risk === 'medium' ? '#fffbeb' : '#fef2f2'
+  const border = cfeit.risk === 'low' ? '#bbf7d0' : cfeit.risk === 'medium' ? '#fde68a' : '#fecaca'
+
+  return (
+    <div className="card">
+      <div style={{ fontSize: 10, fontWeight: 800, color: '#9a8f82', letterSpacing: '.1em', textTransform: 'uppercase', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
+        <Shield size={11}/> Authenticity
+      </div>
+      <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 14 }}>Counterfeit Assessment</div>
+      <div style={{ padding: '14px 16px', borderRadius: 14, background: bg, border: `1px solid ${border}`, marginBottom: 12 }}>
+        <div style={{ fontSize: 16, fontWeight: 900, color: col, marginBottom: 4 }}>
+          {cfeit.risk === 'low' ? '✓ Low Risk — Likely Authentic' : cfeit.risk === 'medium' ? '⚠ Medium Risk — Unverified' : '✗ High Risk — Possible Counterfeit'}
+        </div>
+        <div style={{ fontSize: 12, color: '#6b6059', marginBottom: 10 }}>{cfeit.recommendation}</div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ flex: 1, height: 5, background: '#ede8e0', borderRadius: 3, overflow: 'hidden' }}>
+            <div style={{ height: '100%', width: `${cfeit.confidence}%`, background: col, borderRadius: 3 }}/>
+          </div>
+          <span style={{ fontSize: 11, fontWeight: 800, color: col }}>{cfeit.confidence}% confidence</span>
+        </div>
+      </div>
+      {cfeit.indicators.map((ind: string, i: number) => (
+        <div key={i} style={{ display: 'flex', gap: 7, fontSize: 11, color: '#9a8f82', marginBottom: 4 }}>
+          <span style={{ color: '#c9c2b8' }}>·</span>{ind}
+        </div>
+      ))}
     </div>
   )
 }
@@ -451,6 +605,18 @@ export function ProductPageClient(props: ClientProps) {
   const v = verdictConfig[props.personalVerdict]
   const trustColor = props.trust.total >= 80 ? C.safe : props.trust.total >= 60 ? C.caution : C.danger
 
+  const warnings = buildProductWarnings({
+    safety: props.safety,
+    cfeit: props.cfeit,
+    ingStats: props.ingStats,
+    personalVerdict: props.personalVerdict,
+    product: { warnings: p.warnings, age_restriction: p.age_restriction },
+  })
+
+  const hasArtificialSweeteners = props.ingAnalysis.some((i: any) => i.role?.toLowerCase().includes('sweetener'))
+  const hasArtificialColors     = props.ingAnalysis.some((i: any) => i.role?.toLowerCase().includes('colour') || i.role?.toLowerCase().includes('color'))
+  const hasPreservatives        = props.ingAnalysis.some((i: any) => i.role?.toLowerCase().includes('preservative'))
+
   return (
     <div style={{ minHeight: '100vh', background: '#F7F4EF', fontFamily: "'DM Sans', system-ui, sans-serif", color: '#1a1a1a' }}>
       <style>{`
@@ -460,11 +626,11 @@ export function ProductPageClient(props: ClientProps) {
         @keyframes fadeUp{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
         .fu{animation:fadeUp .5s cubic-bezier(.22,1,.36,1) both}
         .d1{animation-delay:.04s}.d2{animation-delay:.1s}.d3{animation-delay:.17s}.d4{animation-delay:.24s}
-        .card{background:#fff;border-radius:20px;border:1px solid #e8e3db;padding:24px;margin-bottom:12px;box-shadow:0 1px 4px rgba(0,0,0,.04)}
+        .card{background:#fff;border-radius:20px;border:1px solid #e8e3db;padding:24px;margin-bottom:12px;box-shadow:0 1px 6px rgba(0,0,0,.04)}
         @media(max-width:700px){.hero-flex{flex-direction:column!important}.grid2{grid-template-columns:1fr!important}.tab-pills{gap:4px!important}}
       `}</style>
 
-      {/* HEADER */}
+      {/* ══ HEADER ══ */}
       <header style={{ position: 'sticky', top: 0, zIndex: 50, background: 'rgba(247,244,239,.95)', backdropFilter: 'blur(18px)', borderBottom: '1px solid #e8e3db' }}>
         <div style={{ maxWidth: 1060, margin: '0 auto', padding: '13px 24px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <Link href="/" style={{ display: 'flex', alignItems: 'center', gap: 10, textDecoration: 'none' }}>
@@ -477,7 +643,11 @@ export function ProductPageClient(props: ClientProps) {
             </div>
           </Link>
           <nav style={{ display: 'flex', gap: 2 }}>
-            {[{ href: '/scan', l: 'Scan' }, { href: '/search', l: 'Search' }, ...(props.isLoggedIn ? [{ href: '/dashboard', l: 'Dashboard' }] : [])].map(n => (
+            {[
+              { href: '/scan', l: 'Scan' },
+              { href: '/search', l: 'Search' },
+              ...(props.isLoggedIn ? [{ href: '/dashboard', l: 'Dashboard' }] : [])
+            ].map(n => (
               <Link key={n.l} href={n.href} style={{ padding: '7px 14px', borderRadius: 100, fontSize: 13, fontWeight: 600, color: '#6b6059', textDecoration: 'none' }}>{n.l}</Link>
             ))}
           </nav>
@@ -489,18 +659,27 @@ export function ProductPageClient(props: ClientProps) {
           <ArrowLeft size={14}/> Back
         </Link>
 
-        {/* ══════════════════════════ HERO ══════════════════════════ */}
+        {/* ══ HERO ══ */}
         <div className="card fu d1" style={{ padding: '28px 32px' }}>
           <div className="hero-flex" style={{ display: 'flex', gap: 28 }}>
-            {/* Image */}
+            {/* Product image */}
             <div style={{ width: 160, height: 160, borderRadius: 18, background: '#f9f7f4', border: '1px solid #e8e3db', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', flexShrink: 0 }}>
-              {p.image_url ? <img src={p.image_url} alt={p.name} style={{ width: '100%', height: '100%', objectFit: 'contain', padding: 12 }}/> : <Package size={40} color="#c9c2b8"/>}
+              {p.image_url
+                ? <img src={p.image_url} alt={p.name} style={{ width: '100%', height: '100%', objectFit: 'contain', padding: 12 }}/>
+                : <Package size={40} color="#c9c2b8"/>
+              }
             </div>
 
             {/* Info */}
             <div style={{ flex: 1, minWidth: 200 }}>
-              {p.brand && <div style={{ fontSize: 11, fontWeight: 800, color: C.accent, letterSpacing: '.1em', textTransform: 'uppercase', marginBottom: 4 }}>{p.brand}</div>}
-              <h1 style={{ fontSize: 'clamp(22px,3vw,32px)', fontWeight: 900, letterSpacing: '-1px', color: '#1a1a1a', lineHeight: 1.08, marginBottom: 10 }}>{p.name}</h1>
+              {p.brand && (
+                <div style={{ fontSize: 11, fontWeight: 800, color: C.accent, letterSpacing: '.1em', textTransform: 'uppercase', marginBottom: 4 }}>
+                  {p.brand}
+                </div>
+              )}
+              <h1 style={{ fontSize: 'clamp(20px,3vw,30px)', fontWeight: 900, letterSpacing: '-0.8px', color: '#1a1a1a', lineHeight: 1.1, marginBottom: 10 }}>
+                {p.name}
+              </h1>
 
               {/* Verdict badge */}
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7, padding: '6px 14px', borderRadius: 100, background: v.bg, border: `1px solid ${v.border}`, marginBottom: 14 }}>
@@ -510,8 +689,8 @@ export function ProductPageClient(props: ClientProps) {
               </div>
 
               {/* Score pills */}
-              <div style={{ display: 'flex', gap: 10, marginBottom: 14, flexWrap: 'wrap' }}>
-                {/* Trust */}
+              <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
+                {/* Trust ring */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 14px', borderRadius: 14, background: '#faf8f5', border: '1px solid #e8e3db' }}>
                   <div style={{ position: 'relative', width: 40, height: 40 }}>
                     <svg width="40" height="40" viewBox="0 0 40 40" style={{ transform: 'rotate(-90deg)' }}>
@@ -525,10 +704,11 @@ export function ProductPageClient(props: ClientProps) {
                     <div style={{ fontSize: 12, fontWeight: 800, color: trustColor }}>{props.trust.total >= 80 ? 'Trusted' : props.trust.total >= 60 ? 'Caution' : 'At Risk'}</div>
                   </div>
                 </div>
-                {/* Health */}
+
+                {/* Health score */}
                 {props.health.hasData && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 14px', borderRadius: 14, background: '#faf8f5', border: '1px solid #e8e3db' }}>
-                    <div style={{ width: 36, height: 36, borderRadius: 10, background: props.health.gradeBg, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+                    <div style={{ width: 36, height: 36, borderRadius: 10, background: props.health.gradeBg, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                       <div style={{ fontSize: 16, fontWeight: 900, color: '#fff', lineHeight: 1 }}>{props.health.grade}</div>
                     </div>
                     <div>
@@ -537,7 +717,23 @@ export function ProductPageClient(props: ClientProps) {
                     </div>
                   </div>
                 )}
-                {props.isLoggedIn && <div style={{ marginLeft: 'auto', alignSelf: 'center' }}><AddToFavouritesButton productId={props.productId} initialFavourited={props.isFav}/></div>}
+
+                {/* Official Nutri-Score */}
+                {p.nutriscore_grade && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 14px', borderRadius: 14, background: '#faf8f5', border: '1px solid #e8e3db' }}>
+                    <NutritionScoreBadge grade={p.nutriscore_grade} size="sm"/>
+                    <div>
+                      <div style={{ fontSize: 10, fontWeight: 700, color: '#9a8f82', letterSpacing: '.05em', textTransform: 'uppercase' }}>Nutri-Score</div>
+                      <div style={{ fontSize: 12, fontWeight: 800, color: '#0D0D0D' }}>Official</div>
+                    </div>
+                  </div>
+                )}
+
+                {props.isLoggedIn && (
+                  <div style={{ marginLeft: 'auto', alignSelf: 'center' }}>
+                    <AddToFavouritesButton productId={props.productId} initialFavourited={props.isFav}/>
+                  </div>
+                )}
               </div>
 
               {/* Meta chips */}
@@ -558,15 +754,25 @@ export function ProductPageClient(props: ClientProps) {
           </div>
         </div>
 
-        {/* ══════════════════════════ TABS ══════════════════════════ */}
+        {/* ══ TABS ══ */}
         <div className="fu d2 tab-pills" style={{ display: 'flex', gap: 6, marginBottom: 16, background: '#fff', padding: 5, borderRadius: 14, border: '1px solid #e8e3db' }}>
           {([
-            { key: 'for-you' as Tab,        label: 'For You',         icon: <User size={13}/> },
-            { key: 'origin' as Tab,          label: 'Origin & Trust',  icon: <Globe size={13}/> },
-            { key: 'recommendations' as Tab, label: 'Recommendations', icon: <Sparkles size={13}/> },
+            { key: 'for-you' as Tab,         label: 'For You',        icon: <User size={13}/> },
+            { key: 'origin' as Tab,           label: 'Origin & Trust', icon: <Globe size={13}/> },
+            { key: 'recommendations' as Tab,  label: 'Alternatives',   icon: <Sparkles size={13}/> },
           ]).map(t => (
-            <button key={t.key} onClick={() => setTab(t.key)}
-              style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, padding: '10px 16px', borderRadius: 10, border: 'none', cursor: 'pointer', fontSize: 13, fontWeight: tab === t.key ? 700 : 600, fontFamily: 'inherit', background: tab === t.key ? '#0D0D0D' : 'transparent', color: tab === t.key ? '#fff' : '#9a8f82', transition: 'all .2s' }}>
+            <button
+              key={t.key}
+              onClick={() => setTab(t.key)}
+              style={{
+                flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
+                padding: '10px 16px', borderRadius: 10, border: 'none', cursor: 'pointer',
+                fontSize: 13, fontWeight: tab === t.key ? 700 : 600, fontFamily: 'inherit',
+                background: tab === t.key ? '#0D0D0D' : 'transparent',
+                color: tab === t.key ? '#fff' : '#9a8f82',
+                transition: 'all .2s',
+              }}
+            >
               {t.icon} {t.label}
             </button>
           ))}
@@ -589,13 +795,18 @@ export function ProductPageClient(props: ClientProps) {
               </Link>
             )}
 
-            {/* DOMINANT VERDICT CARD */}
+            {/* Warning banner */}
+            <ProductWarningBanner warnings={warnings} personalVerdict={props.personalVerdict}/>
+
+            {/* Verdict card */}
             <div className="card" style={{ background: v.bg, borderColor: v.border, padding: '24px 28px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 16 }}>
                 <div style={{ width: 48, height: 48, borderRadius: 14, background: v.color, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'white' }}>{v.icon}</div>
                 <div>
                   <div style={{ fontSize: 20, fontWeight: 900, color: v.color, letterSpacing: '-0.5px' }}>{v.label}</div>
-                  <div style={{ fontSize: 12, color: v.color, opacity: 0.7 }}>{props.confidenceLevel}% confidence · {props.health.hasData ? 'Based on full nutritional data' : 'Limited data available'}</div>
+                  <div style={{ fontSize: 12, color: v.color, opacity: 0.7 }}>
+                    {props.confidenceLevel}% confidence · {props.health.hasData ? 'Based on full nutritional data' : 'Limited data available'}
+                  </div>
                 </div>
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -614,7 +825,9 @@ export function ProductPageClient(props: ClientProps) {
             {/* AI Explanation */}
             <div className="card">
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
-                <div style={{ width: 32, height: 32, borderRadius: 9, background: '#1a1a1a', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><span style={{ fontSize: 13 }}>🧠</span></div>
+                <div style={{ width: 32, height: 32, borderRadius: 9, background: '#1a1a1a', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <span style={{ fontSize: 13 }}>🧠</span>
+                </div>
                 <div>
                   <div style={{ fontSize: 14, fontWeight: 800, color: '#1a1a1a' }}>AI Explanation</div>
                   <div style={{ fontSize: 10, color: '#9a8f82' }}>Structured interpretation of the data above</div>
@@ -627,9 +840,10 @@ export function ProductPageClient(props: ClientProps) {
             {/* Suitability */}
             {props.suit.length > 0 && (
               <div className="card">
-                <div style={{ fontSize: 10, fontWeight: 800, color: '#9a8f82', letterSpacing: '.1em', textTransform: 'uppercase', marginBottom: 12, display: 'flex', alignItems: 'center', gap: 6 }}><Heart size={11}/> Suitability</div>
+                <div style={{ fontSize: 10, fontWeight: 800, color: '#9a8f82', letterSpacing: '.1em', textTransform: 'uppercase', marginBottom: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Heart size={11}/> Suitability
+                </div>
 
-                {/* Relevant to user */}
                 {props.suit.filter(s => s.relevantToUser).length > 0 && (
                   <>
                     <div style={{ fontSize: 11, fontWeight: 700, color: '#4a4540', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 5 }}>
@@ -640,7 +854,9 @@ export function ProductPageClient(props: ClientProps) {
                         <div key={s.id} style={{ padding: '12px 14px', borderRadius: 14, background: suitBg(s.status), border: `1.5px solid ${suitBorder(s.status)}`, boxShadow: `0 0 0 2px ${suitColor(s.status)}10` }}>
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
                             <span style={{ fontSize: 14 }}>{s.icon}</span>
-                            <span style={{ fontSize: 9, fontWeight: 800, color: suitColor(s.status), textTransform: 'uppercase' }}>{s.status === 'safe' ? '✓ Safe' : s.status === 'caution' ? '⚠ Caution' : '✗ Avoid'}</span>
+                            <span style={{ fontSize: 9, fontWeight: 800, color: suitColor(s.status), textTransform: 'uppercase' }}>
+                              {s.status === 'safe' ? '✓ Safe' : s.status === 'caution' ? '⚠ Caution' : '✗ Avoid'}
+                            </span>
                           </div>
                           <div style={{ fontSize: 12, fontWeight: 800, color: '#1a1a1a', marginBottom: 2 }}>{s.label}</div>
                           <div style={{ fontSize: 11, color: '#6b6059', lineHeight: 1.45 }}>{s.reason}</div>
@@ -650,7 +866,6 @@ export function ProductPageClient(props: ClientProps) {
                   </>
                 )}
 
-                {/* Other profiles */}
                 {props.suit.filter(s => !s.relevantToUser).length > 0 && (
                   <>
                     <div style={{ fontSize: 10, fontWeight: 700, color: '#c9c2b8', marginBottom: 8 }}>OTHER PROFILES</div>
@@ -671,15 +886,25 @@ export function ProductPageClient(props: ClientProps) {
               </div>
             )}
 
-            {/* Nutrition with portion switcher */}
+            {/* Nutrition */}
             {props.health.hasData && (
               <NutritionSection nutrition={props.nutrition} health={props.health} product={p}/>
             )}
 
-            {/* Ingredients & Additives */}
+            {/* Ingredients */}
             {props.ingAnalysis.length > 0 && (
               <IngredientsSection ingAnalysis={props.ingAnalysis} ingStats={props.ingStats} allHighRisk={props.allHighRisk}/>
             )}
+
+            {/* NOVA explainer */}
+            <NovaExplainerCard
+              novaGroup={p.nova_group ?? null}
+              additiveCount={props.totalAdditives}
+              highRiskAdditives={props.ingStats.highRiskAdditives}
+              hasArtificialSweeteners={hasArtificialSweeteners}
+              hasArtificialColors={hasArtificialColors}
+              hasPreservatives={hasPreservatives}
+            />
 
             {/* Allergen warnings */}
             {props.safety.allergen_warnings.length > 0 && (
@@ -700,7 +925,62 @@ export function ProductPageClient(props: ClientProps) {
         {/* ══════════════════════════ ORIGIN & TRUST ══════════════════════════ */}
         {tab === 'origin' && (
           <div className="fu d3">
-            {/* Supply Chain Map */}
+            <InfoGroupHeader
+              eyebrow="Group 1 · Identity"
+              title="What this product is"
+              description="Basic facts about the item — who makes it, what category it belongs to, and how it's sized."
+            />
+            <IdentityCard
+              barcode={p.barcode}
+              category={p.category}
+              brand={p.brand}
+              weight={p.weight}
+              weightUnit={p.weight_unit}
+              volume={p.volume}
+              volumeUnit={p.volume_unit}
+              description={p.description}
+            />
+
+            <InfoGroupHeader
+              eyebrow="Group 2 · Origin"
+              title="Where it comes from"
+              description="Verified origin, manufacturing location, processing country, and the markets where this product is sold."
+              color="#C17B2F"
+            />
+            <OriginDetailsCard
+              originCountry={props.cname}
+              manufacturingCountry={props.mcname}
+              transformationCountry={p.transformation_country ?? null}
+              countriesSold={p.countries_sold ?? null}
+              externalSource={p.external_source}
+              externalUrl={p.external_url}
+            />
+
+            {/* Country indicators */}
+            {props.countryData && (
+              <div className="card">
+                <div style={{ fontSize: 10, fontWeight: 800, color: '#9a8f82', letterSpacing: '.1em', textTransform: 'uppercase', marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Globe size={11}/> Country Quality Indicators
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8 }}>
+                  {[
+                    { label: 'Safety standards', val: props.countryData.product_safety_standards },
+                    { label: 'Labour rights',    val: props.countryData.labor_rights_score },
+                    { label: 'Environmental',    val: props.countryData.environmental_score },
+                    { label: 'Counterfeit risk', val: props.countryData.counterfeit_risk },
+                  ].filter(r => r.val != null).map(r => (
+                    <div key={r.label} style={{ padding: '12px 14px', borderRadius: 12, background: '#faf8f5', border: '1px solid #ede8e0' }}>
+                      <div style={{ fontSize: 9, fontWeight: 800, color: '#9a8f82', letterSpacing: '.06em', textTransform: 'uppercase', marginBottom: 3 }}>{r.label}</div>
+                      <div style={{ fontSize: 18, fontWeight: 900, color: '#0D0D0D', letterSpacing: '-0.5px' }}>
+                        {r.val}<span style={{ fontSize: 11, fontWeight: 600, color: '#9a8f82', marginLeft: 3 }}>/100</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Supply chain map */}
             {props.supplyChain && props.supplyChain.length > 0 && (
               <SupplyChainMap
                 waypoints={props.supplyChain}
@@ -717,63 +997,33 @@ export function ProductPageClient(props: ClientProps) {
               </div>
             )}
 
-            {/* Origin cards */}
-            <div className="card">
-              <div style={{ fontSize: 10, fontWeight: 800, color: '#9a8f82', letterSpacing: '.1em', textTransform: 'uppercase', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}><MapPin size={11}/> Origin</div>
-              <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 14 }}>Product Origin & Manufacturing</div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }} className="grid2">
-                <div style={{ padding: '14px 16px', borderRadius: 14, background: '#faf8f5', border: '1px solid #ede8e0' }}>
-                  <div style={{ fontSize: 9, fontWeight: 800, color: '#9a8f82', letterSpacing: '.07em', textTransform: 'uppercase', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 4 }}><MapPin size={9}/> Origin Country</div>
-                  <div style={{ fontSize: 15, fontWeight: 800, color: '#1a1a1a' }}>{props.cname ?? 'Unknown'}</div>
-                  {props.countryData && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginTop: 6 }}>
-                      <div style={{ fontSize: 11, color: '#9a8f82' }}>Safety standards: <strong>{props.countryData.product_safety_standards}/100</strong></div>
-                      {props.countryData.labor_rights_score && <div style={{ fontSize: 11, color: '#9a8f82' }}>Labour rights: <strong>{props.countryData.labor_rights_score}/100</strong></div>}
-                    </div>
-                  )}
-                  <div style={{ marginTop: 8 }}><SourceBadge source={p.origin_country ? 'verified' : 'estimated'}/></div>
-                </div>
-                <div style={{ padding: '14px 16px', borderRadius: 14, background: '#faf8f5', border: '1px solid #ede8e0' }}>
-                  <div style={{ fontSize: 9, fontWeight: 800, color: '#9a8f82', letterSpacing: '.07em', textTransform: 'uppercase', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 4 }}><Factory size={9}/> Manufacturing</div>
-                  <div style={{ fontSize: 15, fontWeight: 800, color: '#1a1a1a' }}>{props.mcname ?? 'Unknown'}</div>
-                  {props.mcname && props.mcname !== props.cname && (
-                    <div style={{ fontSize: 11, color: '#b45309', marginTop: 4 }}>⚠ Different from origin country</div>
-                  )}
-                  <div style={{ marginTop: 8 }}><SourceBadge source={p.manufacturing_country ? 'verified' : 'estimated'}/></div>
-                </div>
-              </div>
-            </div>
+            <InfoGroupHeader
+              eyebrow="Group 3 · Sustainability"
+              title="Environmental impact"
+              description="Eco-Score rating, CO₂ footprint, transport distance, and how this product's production affects the planet."
+              color="#1A6B3C"
+            />
+            <SustainabilityCard
+              ecoscoreGrade={p.ecoscore_grade ?? null}
+              estimatedCo2={p.estimated_co2 ?? null}
+              transportDistanceKm={p.transport_distance_km ?? null}
+              impactScore={p.environmental_impact_score ?? null}
+              methodology={p.environmental_methodology ?? null}
+            />
 
-            {/* Trust Score with explanation */}
-            <TrustScoreCard trust={props.trust} cfeit={props.cfeit}/>
+            <InfoGroupHeader
+              eyebrow="Group 4 · Trust"
+              title="Can you trust this data?"
+              description="How confident we are in what we're telling you, plus counterfeit risk assessment."
+            />
+            <TrustScoreCard trust={props.trust}/>
+            <CounterfeitCard cfeit={props.cfeit}/>
 
-            {/* Counterfeit */}
-            <div className="card">
-              <div style={{ fontSize: 10, fontWeight: 800, color: '#9a8f82', letterSpacing: '.1em', textTransform: 'uppercase', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}><Shield size={11}/> Authenticity</div>
-              <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 14 }}>Counterfeit Assessment</div>
-              <div style={{ padding: '14px 16px', borderRadius: 14, background: props.cfeit.risk === 'low' ? '#f0fdf4' : props.cfeit.risk === 'medium' ? '#fffbeb' : '#fef2f2', border: `1px solid ${props.cfeit.risk === 'low' ? '#bbf7d0' : props.cfeit.risk === 'medium' ? '#fde68a' : '#fecaca'}`, marginBottom: 12 }}>
-                <div style={{ fontSize: 17, fontWeight: 900, color: props.cfeit.risk === 'low' ? C.safe : props.cfeit.risk === 'medium' ? C.caution : C.danger, marginBottom: 4 }}>
-                  {props.cfeit.risk === 'low' ? '✓ Low Risk — Likely Authentic' : props.cfeit.risk === 'medium' ? '⚠ Medium Risk — Unverified' : '✗ High Risk — Possible Counterfeit'}
-                </div>
-                <div style={{ fontSize: 12, color: '#6b6059', marginBottom: 10 }}>{props.cfeit.recommendation}</div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <div style={{ flex: 1, height: 5, background: '#ede8e0', borderRadius: 3, overflow: 'hidden' }}>
-                    <div style={{ height: '100%', width: `${props.cfeit.confidence}%`, background: props.cfeit.risk === 'low' ? C.safe : props.cfeit.risk === 'medium' ? C.caution : C.danger, borderRadius: 3 }}/>
-                  </div>
-                  <span style={{ fontSize: 11, fontWeight: 800, color: props.cfeit.risk === 'low' ? C.safe : props.cfeit.risk === 'medium' ? C.caution : C.danger }}>{props.cfeit.confidence}% confidence</span>
-                </div>
-              </div>
-              {props.cfeit.indicators.map((ind: string, i: number) => (
-                <div key={i} style={{ display: 'flex', gap: 7, fontSize: 11, color: '#9a8f82', marginBottom: 4 }}>
-                  <span style={{ color: '#c9c2b8' }}>·</span>{ind}
-                </div>
-              ))}
-            </div>
-
-            {/* Certifications */}
-            {p.certifications.length > 0 && (
+            {p.certifications && p.certifications.length > 0 && (
               <div className="card">
-                <div style={{ fontSize: 10, fontWeight: 800, color: '#9a8f82', letterSpacing: '.1em', textTransform: 'uppercase', marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}><Award size={11}/> Certifications</div>
+                <div style={{ fontSize: 10, fontWeight: 800, color: '#9a8f82', letterSpacing: '.1em', textTransform: 'uppercase', marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Award size={11}/> Certifications
+                </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                   {p.certifications.map((cert: string, i: number) => (
                     <span key={i} style={{ padding: '5px 12px', borderRadius: 100, background: '#fffbeb', border: '1px solid #fde68a', fontSize: 11, fontWeight: 700, color: C.caution, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
@@ -783,21 +1033,12 @@ export function ProductPageClient(props: ClientProps) {
                 </div>
               </div>
             )}
-
-            {/* Data source */}
-            {p.external_source && (
-              <div style={{ padding: '10px 14px', borderRadius: 10, background: '#faf8f5', border: '1px solid #ede8e0', fontSize: 11, color: '#9a8f82' }}>
-                Source: <strong style={{ color: '#6b6059' }}>{p.external_source}</strong>
-                {p.external_url && <> · <a href={p.external_url} target="_blank" rel="noopener noreferrer" style={{ color: C.blue, fontWeight: 600 }}>View source ↗</a></>}
-              </div>
-            )}
           </div>
         )}
 
         {/* ══════════════════════════ RECOMMENDATIONS ══════════════════════════ */}
         {tab === 'recommendations' && (
           <div className="fu d3">
-            {/* Profile context */}
             {props.userHealthProfile && (
               <div style={{ padding: '12px 16px', borderRadius: 14, background: '#eff6ff', border: '1px solid #bfdbfe', marginBottom: 12, display: 'flex', alignItems: 'center', gap: 10 }}>
                 <User size={13} color={C.blue}/>
@@ -806,98 +1047,40 @@ export function ProductPageClient(props: ClientProps) {
                   {props.userHealthProfile.diet_halal && ' · Halal'}
                   {props.userHealthProfile.diet_vegan && ' · Vegan'}
                   {props.userHealthProfile.allergy_gluten && ' · Gluten-free'}
-                  {props.userHealthProfile.allergy_lactose && ' · Lactose-free'}
                   {props.userHealthProfile.has_diabetes && ' · Diabetes'}
                   {props.userHealthProfile.goal_weight_loss && ' · Weight loss'}
                 </div>
               </div>
             )}
-
-            {/* Instant replacement — only when verdict is not good */}
-            {props.personalVerdict !== 'good' && props.alternatives.length > 0 && (
-              <div className="card" style={{ borderColor: '#bbf7d0', background: '#f8fdf9' }}>
-                <div style={{ fontSize: 10, fontWeight: 800, color: C.safe, letterSpacing: '.1em', textTransform: 'uppercase', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}><Zap size={11}/> Instant Replacement</div>
-                <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 4 }}>Safer alternatives available</div>
-                <div style={{ fontSize: 12, color: '#6b6059', marginBottom: 14 }}>
-                  These products score higher and are a better fit for your profile
-                  {props.personalVerdict === 'avoid' && ' — this product should be avoided'}
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 10 }}>
-                  {props.alternatives.slice(0, 3).map((alt: any) => (
-                    <Link key={alt.id} href={`/products/${alt.alternative_product?.id}`} style={{ display: 'block', textDecoration: 'none', padding: '14px 16px', borderRadius: 14, background: '#fff', border: '1px solid #e8e3db', color: 'inherit' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                        <div style={{ width: 44, height: 44, borderRadius: 10, background: '#faf8f5', border: '1px solid #ede8e0', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, overflow: 'hidden' }}>
-                          {alt.alternative_product?.image_url ? <img src={alt.alternative_product.image_url} alt="" style={{ width: '100%', height: '100%', objectFit: 'contain', padding: 4 }}/> : <Package size={18} color="#c9c2b8"/>}
-                        </div>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontSize: 12, fontWeight: 700, color: '#1a1a1a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{alt.alternative_product?.name}</div>
-                          {alt.alternative_product?.brand && <div style={{ fontSize: 10, color: '#9a8f82' }}>{alt.alternative_product.brand}</div>}
-                          {alt.score_improvement > 0 && <span style={{ padding: '1px 7px', borderRadius: 100, background: '#f0fdf4', border: '1px solid #bbf7d0', fontSize: 9, fontWeight: 700, color: C.safe }}>+{alt.score_improvement} score</span>}
-                        </div>
-                        <ArrowRight size={12} color="#c9c2b8"/>
-                      </div>
-                      {alt.reason && <div style={{ fontSize: 10, color: '#9a8f82', marginTop: 8, lineHeight: 1.4 }}>{alt.reason}</div>}
-                    </Link>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Personalised recs */}
-            {props.alternatives.length > 0 && (
-              <div className="card">
-                <div style={{ fontSize: 10, fontWeight: 800, color: '#9a8f82', letterSpacing: '.1em', textTransform: 'uppercase', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}><Sparkles size={11}/> All Alternatives</div>
-                <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 4 }}>Similar products</div>
-                <div style={{ fontSize: 12, color: '#9a8f82', marginBottom: 14 }}>
-                  {props.userHealthProfile ? 'Sorted by compatibility with your health profile' : 'Sorted by trust & health score improvement'}
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 10 }}>
-                  {props.alternatives.map((alt: any) => (
-                    <Link key={alt.id} href={`/products/${alt.alternative_product?.id}`} style={{ display: 'block', textDecoration: 'none', padding: '14px 16px', borderRadius: 14, background: '#faf8f5', border: '1px solid #e8e3db', color: 'inherit' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                        <div style={{ width: 40, height: 40, borderRadius: 10, background: '#f0ece6', border: '1px solid #e8e3db', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, overflow: 'hidden' }}>
-                          {alt.alternative_product?.image_url ? <img src={alt.alternative_product.image_url} alt="" style={{ width: '100%', height: '100%', objectFit: 'contain', padding: 4 }}/> : <Package size={16} color="#c9c2b8"/>}
-                        </div>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontSize: 12, fontWeight: 700, color: '#1a1a1a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{alt.alternative_product?.name}</div>
-                          {alt.alternative_product?.brand && <div style={{ fontSize: 10, color: '#9a8f82' }}>{alt.alternative_product.brand}</div>}
-                          {alt.score_improvement > 0 && <span style={{ fontSize: 9, fontWeight: 700, color: C.safe }}>+{alt.score_improvement} better</span>}
-                        </div>
-                        <ArrowRight size={12} color="#c9c2b8"/>
-                      </div>
-                      {alt.reason && <div style={{ fontSize: 10, color: '#9a8f82', marginTop: 6, lineHeight: 1.4 }}>{alt.reason}</div>}
-                    </Link>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* No alternatives */}
-            {props.alternatives.length === 0 && (
-              <div className="card" style={{ textAlign: 'center', padding: '48px 24px' }}>
-                <Package size={32} color="#c9c2b8" style={{ margin: '0 auto 12px' }}/>
-                <div style={{ fontSize: 16, fontWeight: 800, color: '#4a4540', marginBottom: 6 }}>No alternatives found</div>
-                <div style={{ fontSize: 13, color: '#9a8f82', marginBottom: 16 }}>We don&apos;t have replacement suggestions for this product yet</div>
-                <Link href="/search" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '10px 20px', borderRadius: 100, background: '#0D0D0D', color: 'white', fontSize: 13, fontWeight: 700, textDecoration: 'none' }}>
-                  <Search size={13}/> Search Products
-                </Link>
-              </div>
-            )}
+            <div className="card" style={{ padding: 24 }}>
+              <AlternativesSection
+                alternatives={props.alternatives}
+                productCategory={p.category}
+                productName={p.name}
+                hasUserHistory={props.isLoggedIn}
+              />
+            </div>
           </div>
         )}
 
-        {/* DISCLAIMER */}
+        {/* Disclaimer */}
         <div style={{ marginTop: 20, padding: '14px 18px', borderRadius: 14, background: '#faf8f5', border: '1px solid #ede8e0' }}>
-          <div style={{ fontSize: 10, fontWeight: 700, color: '#9a8f82', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 5 }}><AlertTriangle size={10}/> Disclaimer</div>
-          <p style={{ fontSize: 11, color: '#9a8f82', lineHeight: 1.6 }}>
-            <strong style={{ color: '#6b6059' }}>Informational only.</strong> Not medical or legal advice. Data may be incomplete. Always verify with official sources and consult a professional for medical decisions.
+          <div style={{ fontSize: 10, fontWeight: 700, color: '#9a8f82', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 5 }}>
+            <AlertTriangle size={10}/> Disclaimer
+          </div>
+          <p style={{ fontSize: 11, color: '#9a8f82', lineHeight: 1.6, margin: 0 }}>
+            <strong style={{ color: '#6b6059' }}>Informational only.</strong> Not medical or legal advice. Data may be incomplete or outdated. Always verify with official sources and consult a professional for medical decisions.
           </p>
         </div>
 
         {/* Bottom nav */}
         <div style={{ display: 'flex', gap: 10, justifyContent: 'center', marginTop: 28 }}>
-          <Link href="/search" style={{ display: 'inline-flex', alignItems: 'center', gap: 7, padding: '11px 22px', borderRadius: 100, background: '#fff', border: '1px solid #e8e3db', color: '#6b6059', fontSize: 13, fontWeight: 700, textDecoration: 'none' }}><Search size={13}/> Search</Link>
-          <Link href="/scan" style={{ display: 'inline-flex', alignItems: 'center', gap: 7, padding: '11px 22px', borderRadius: 100, background: '#1a1a1a', color: '#F7F4EF', fontSize: 13, fontWeight: 700, textDecoration: 'none' }}><Scan size={13}/> Scan Another</Link>
+          <Link href="/search" style={{ display: 'inline-flex', alignItems: 'center', gap: 7, padding: '11px 22px', borderRadius: 100, background: '#fff', border: '1px solid #e8e3db', color: '#6b6059', fontSize: 13, fontWeight: 700, textDecoration: 'none' }}>
+            <Search size={13}/> Search
+          </Link>
+          <Link href="/scan" style={{ display: 'inline-flex', alignItems: 'center', gap: 7, padding: '11px 22px', borderRadius: 100, background: '#1a1a1a', color: '#F7F4EF', fontSize: 13, fontWeight: 700, textDecoration: 'none' }}>
+            <Scan size={13}/> Scan Another
+          </Link>
         </div>
       </main>
     </div>

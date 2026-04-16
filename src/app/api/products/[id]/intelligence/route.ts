@@ -1,4 +1,6 @@
 // FILE: src/app/api/products/[id]/intelligence/route.ts
+// v2 — enriched with nutriscore_grade, ecoscore_grade, nova_group,
+//      countries_sold, transformation_country, environmental data.
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
@@ -29,6 +31,69 @@ function coalesceArray<T>(
   return incoming
 }
 
+/**
+ * Safely extract a value from the OFF external_data blob stored in the DB.
+ */
+function fromExternal<T>(externalData: unknown, key: string): T | null {
+  if (!externalData || typeof externalData !== 'object') return null
+  return (externalData as Record<string, unknown>)[key] as T ?? null
+}
+
+/**
+ * Convert countries_tags (e.g. ["en:france", "en:spain"]) to English display names.
+ * Replicates the logic from openfoodfacts.ts so it works on cached external_data.
+ */
+function extractCountriesSoldFromTags(tags: unknown): string[] | null {
+  if (!Array.isArray(tags) || tags.length === 0) return null
+
+  const CODE_TO_NAME: Record<string, string> = {
+    AF:'Afghanistan',AL:'Albania',DZ:'Algeria',AR:'Argentina',AU:'Australia',
+    AT:'Austria',BE:'Belgium',BR:'Brazil',CA:'Canada',CL:'Chile',CN:'China',
+    CO:'Colombia',DK:'Denmark',EG:'Egypt',FI:'Finland',FR:'France',DE:'Germany',
+    GH:'Ghana',GR:'Greece',HU:'Hungary',IN:'India',ID:'Indonesia',IE:'Ireland',
+    IL:'Israel',IT:'Italy',JP:'Japan',JO:'Jordan',KE:'Kenya',KW:'Kuwait',
+    LB:'Lebanon',MY:'Malaysia',MA:'Morocco',MX:'Mexico',NL:'Netherlands',
+    NZ:'New Zealand',NG:'Nigeria',NO:'Norway',OM:'Oman',PK:'Pakistan',PE:'Peru',
+    PH:'Philippines',PL:'Poland',PT:'Portugal',QA:'Qatar',RO:'Romania',
+    RU:'Russia',SA:'Saudi Arabia',SN:'Senegal',ZA:'South Africa',ES:'Spain',
+    SE:'Sweden',CH:'Switzerland',TH:'Thailand',TN:'Tunisia',TR:'Turkey',
+    AE:'United Arab Emirates',GB:'United Kingdom',US:'United States',VN:'Vietnam',
+  }
+
+  const NAME_TO_CODE: Record<string, string> = {
+    france:'FR',germany:'DE',spain:'ES',italy:'IT',morocco:'MA',portugal:'PT',
+    belgium:'BE','united kingdom':'GB','united states':'US','great britain':'GB',
+    netherlands:'NL',switzerland:'CH',austria:'AT',sweden:'SE',denmark:'DK',
+    norway:'NO',finland:'FI',poland:'PL',russia:'RU',china:'CN',japan:'JP',
+    india:'IN',brazil:'BR',canada:'CA',mexico:'MX','saudi arabia':'SA',
+    'united arab emirates':'AE',egypt:'EG',turkey:'TR',australia:'AU',
+  }
+
+  const names: string[] = []
+  for (const raw of tags) {
+    if (typeof raw !== 'string') continue
+    const stripped = raw.replace(/^[a-z]{2}:/i, '').replace(/-/g, ' ').trim().toLowerCase()
+
+    // Two-letter code
+    if (/^[a-z]{2}$/.test(stripped)) {
+      const name = CODE_TO_NAME[stripped.toUpperCase()]
+      if (name) { names.push(name); continue }
+    }
+    // Country name → code → English
+    const code = NAME_TO_CODE[stripped]
+    if (code) {
+      const name = CODE_TO_NAME[code]
+      if (name) { names.push(name); continue }
+    }
+    // Capitalise and use as-is
+    const label = stripped.split(' ').map((w: string) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
+    names.push(label)
+  }
+
+  const unique = [...new Set(names.filter(Boolean))]
+  return unique.length ? unique : null
+}
+
 export async function GET(
   _request: NextRequest,
   context: { params: Promise<{ id: string }> }
@@ -40,15 +105,19 @@ export async function GET(
     // ── 1. Auth user (optional) ─────────────────────────────────────
     const { data: { user } } = await supabase.auth.getUser()
 
-    // ── 2. User profile → country ───────────────────────────────────
+    // ── 2. User profile → country + health context ──────────────────
     let userCountry: string | null = null
+    let userProfile: Record<string, unknown> | null = null
+
     if (user) {
       const { data: profile } = await supabase
         .from('profiles')
-        .select('country, country_code')
+        .select('*')
         .eq('id', user.id)
         .single()
+
       userCountry = profile?.country_code || profile?.country || null
+      userProfile = profile ?? null
     }
 
     // ── 3. Fetch product ────────────────────────────────────────────
@@ -74,8 +143,10 @@ export async function GET(
         !product.ingredients ||
         product.ingredients?.length === 0)
 
+    let offProduct = null
+
     if (shouldRefresh) {
-      const offProduct = await fetchFromOpenFoodFacts(product.barcode)
+      offProduct = await fetchFromOpenFoodFacts(product.barcode)
       if (offProduct) {
         const converted = convertToProduct(offProduct)
         const merged = {
@@ -140,7 +211,38 @@ export async function GET(
       }
     }
 
-    // ── 5. Country indicators ───────────────────────────────────────
+    // ── 5. Extract extra OFF fields ─────────────────────────────────
+    // Prefer live off response; fall back to cached external_data in DB
+    const extData = product.external_data
+
+    const nutriscore_grade =
+      offProduct?.nutriscore_grade ??
+      fromExternal<string>(extData, 'nutriscore_grade')
+
+    const nutriscore_score =
+      offProduct?.nutriscore_score ??
+      fromExternal<number>(extData, 'nutriscore_score')
+
+    const ecoscore_grade =
+      offProduct?.ecoscore_grade ??
+      fromExternal<string>(extData, 'ecoscore_grade')
+
+    const nova_group =
+      offProduct?.nova_group ??
+      fromExternal<number>(extData, 'nova_group')
+
+    const countries_sold = extractCountriesSoldFromTags(
+      offProduct?.countries_tags ??
+      fromExternal<unknown[]>(extData, 'countries_tags')
+    )
+
+    // Transformation country: manufacturing_places or emb_codes
+    const transformation_country: string | null =
+      offProduct?.manufacturing_places ??
+      fromExternal<string>(extData, 'manufacturing_places') ??
+      null
+
+    // ── 6. Country indicators ───────────────────────────────────────
     let countryData = null
     if (product.origin_country) {
       const { data } = await supabase
@@ -151,7 +253,23 @@ export async function GET(
       countryData = data
     }
 
-    // ── 6. Scores ───────────────────────────────────────────────────
+    // ── 7. Environmental data ───────────────────────────────────────
+    let envData: {
+      estimated_co2: number | null
+      transport_distance_km: number | null
+      impact_score: number | null
+      methodology: string | null
+    } | null = null
+
+    const { data: envRow } = await supabase
+      .from('product_environmental')
+      .select('estimated_co2, transport_distance_km, impact_score, methodology')
+      .eq('product_id', id)
+      .single()
+
+    if (envRow) envData = envRow
+
+    // ── 8. Scores ───────────────────────────────────────────────────
     const trustScoreData = calculateTrustScore(product, countryData)
     const counterfeitAssessment = assessCounterfeitRisk(
       product,
@@ -165,14 +283,14 @@ export async function GET(
       product
     )
 
-    // ── 7. Alternatives ─────────────────────────────────────────────
+    // ── 9. Alternatives ─────────────────────────────────────────────
     const { data: alternatives } = await supabase
       .from('product_alternatives')
       .select('*, alternative_product:alternative_product_id(*)')
       .eq('product_id', id)
       .limit(3)
 
-    // ── 8. Supply chain waypoints ───────────────────────────────────
+    // ── 10. Supply chain waypoints ──────────────────────────────────
     const { data: dbWaypoints } = await supabase
       .from('supply_chain_waypoints')
       .select('*')
@@ -186,9 +304,28 @@ export async function GET(
       dbWaypoints: dbWaypoints || [],
     })
 
-    // ── 9. Response ─────────────────────────────────────────────────
+    // ── 11. Compose enriched product object ─────────────────────────
+    // These fields are not in the DB schema but the client needs them.
+    const enrichedProduct = {
+      ...product,
+      // Scores from OFF
+      nutriscore_grade: nutriscore_grade ?? null,
+      nutriscore_score: nutriscore_score ?? null,
+      ecoscore_grade: ecoscore_grade ?? null,
+      nova_group: nova_group ?? null,
+      // Geography
+      countries_sold: countries_sold ?? null,
+      transformation_country: transformation_country ?? null,
+      // Environmental
+      estimated_co2: envData?.estimated_co2 ?? null,
+      transport_distance_km: envData?.transport_distance_km ?? null,
+      environmental_impact_score: envData?.impact_score ?? null,
+      environmental_methodology: envData?.methodology ?? null,
+    }
+
+    // ── 12. Response ────────────────────────────────────────────────
     return NextResponse.json({
-      product,
+      product: enrichedProduct,
       country_data: countryData,
       trust_score: trustScoreData,
       counterfeit: counterfeitAssessment,
@@ -197,6 +334,7 @@ export async function GET(
       alternatives: alternatives || [],
       supply_chain: supplyChainRoute,
       user_country: userCountry,
+      user_profile: userProfile,
     })
   } catch (error) {
     console.error('Intelligence API error:', error)

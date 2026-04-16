@@ -1,23 +1,43 @@
 // FILE: src/app/admin/settings/page.tsx
+//
+// Converted to creamy premium theme. super_admin-only guard preserved.
+
 import { createServerSupabaseClient } from '@/lib/supabase/server'
 import { Settings, Shield, Scale, Bell, Lock } from 'lucide-react'
-import { SettingsForm } from '@/components/admin/forms/settings-form'
+import { adminTheme as t } from '@/lib/admin/theme'
 
 export default async function SettingsPage() {
   const supabase = await createServerSupabaseClient()
-  
+
   const { data: { user } } = await supabase.auth.getUser()
-  const { data: adminRole } = await supabase.from('admin_roles').select('role').eq('user_id', user?.id || '').single()
-  
+  const { data: adminRole } = await supabase
+    .from('admin_roles')
+    .select('role')
+    .eq('user_id', user?.id || '')
+    .single()
+
   if (adminRole?.role !== 'super_admin') {
     return (
-      <div className="flex items-center justify-center min-h-[60vh]">
-        <div className="text-center">
-          <div className="w-20 h-20 mx-auto mb-6 rounded-full bg-red-500/20 flex items-center justify-center">
-            <Lock className="w-10 h-10 text-red-400" />
+      <div style={{
+        fontFamily: t.font,
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        minHeight: '60vh',
+      }}>
+        <div style={{ textAlign: 'center' }}>
+          <div style={{
+            width: 80, height: 80, borderRadius: '50%',
+            background: t.dangerBg, border: `1px solid ${t.dangerBorder}`,
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            margin: '0 auto 22px',
+          }}>
+            <Lock size={34} color={t.danger} />
           </div>
-          <h2 className="text-2xl font-bold text-white mb-2">Access Denied</h2>
-          <p className="text-slate-400">Only Super Admins can access system settings.</p>
+          <h2 style={{ fontSize: 22, fontWeight: 900, color: t.text, margin: 0, letterSpacing: '-0.5px' }}>
+            Access Denied
+          </h2>
+          <p style={{ fontSize: 13, color: t.textFaint, margin: '6px 0 0' }}>
+            Only Super Admins can access system settings.
+          </p>
         </div>
       </div>
     )
@@ -40,30 +60,60 @@ export default async function SettingsPage() {
   }
 
   return (
-    <div className="max-w-4xl mx-auto space-y-8">
+    <div style={{ fontFamily: t.font, maxWidth: 900, margin: '0 auto' }}>
+      <div style={{ marginBottom: 24 }}>
+        <h1 style={{ fontSize: 26, fontWeight: 900, color: t.text, margin: 0, letterSpacing: '-0.8px' }}>
+          System Settings
+        </h1>
+        <p style={{ fontSize: 13, color: t.textFaint, margin: '4px 0 0' }}>
+          Configure platform-wide behavior and policies.
+        </p>
+      </div>
+
       {Object.entries(groupedSettings).map(([category, categorySettings]) => {
         const Icon = categoryIcons[category] || Settings
         return (
-          <div key={category} className="bg-white/5 border border-white/10 rounded-2xl p-6">
-            <h2 className="text-lg font-semibold text-white mb-6 flex items-center gap-2 capitalize">
-              <Icon className="w-5 h-5 text-purple-400" />
-              {category} Settings
+          <div key={category} style={{
+            background: t.card, borderRadius: t.radiusXl,
+            border: `1px solid ${t.border}`, boxShadow: t.shadowSm,
+            padding: '22px 26px', marginBottom: 18,
+          }}>
+            <h2 style={{
+              display: 'flex', alignItems: 'center', gap: 9,
+              fontSize: 14, fontWeight: 800, color: t.text,
+              margin: '0 0 18px', textTransform: 'capitalize',
+              paddingBottom: 12, borderBottom: `1px solid ${t.borderSoft}`,
+            }}>
+              <Icon size={17} color={t.purple} /> {category} Settings
             </h2>
-            <div className="space-y-6">
-              {categorySettings.map((setting: any) => (
-                <div key={setting.key} className="border-b border-white/5 pb-6 last:border-b-0 last:pb-0">
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="flex-1">
-                      <label className="block text-sm font-medium text-white mb-1">
-                        {setting.key.split('_').map((w: string) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')}
-                      </label>
-                      <p className="text-xs text-slate-500 mb-3">{setting.description}</p>
-                      <div className="bg-white/5 rounded-xl p-4">
-                        <pre className="text-xs text-slate-300 overflow-x-auto">
-                          {typeof setting.value === 'object' ? JSON.stringify(setting.value, null, 2) : String(setting.value)}
-                        </pre>
-                      </div>
-                    </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+              {categorySettings.map((setting: any, i) => (
+                <div key={setting.key} style={{
+                  paddingBottom: i < categorySettings.length - 1 ? 18 : 0,
+                  borderBottom: i < categorySettings.length - 1 ? `1px solid ${t.borderSoft}` : 'none',
+                }}>
+                  <label style={{
+                    display: 'block', fontSize: 13, fontWeight: 700,
+                    color: t.text, marginBottom: 4,
+                  }}>
+                    {setting.key.split('_').map((w: string) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')}
+                  </label>
+                  <p style={{ fontSize: 11.5, color: t.textFaint, margin: '0 0 10px' }}>
+                    {setting.description}
+                  </p>
+                  <div style={{
+                    background: t.cardMuted, borderRadius: 10,
+                    border: `1px solid ${t.borderSoft}`,
+                    padding: '12px 14px',
+                  }}>
+                    <pre style={{
+                      fontSize: 11.5, color: t.textBody, margin: 0,
+                      overflowX: 'auto', fontFamily: 'ui-monospace, monospace',
+                    }}>
+                      {typeof setting.value === 'object'
+                        ? JSON.stringify(setting.value, null, 2)
+                        : String(setting.value)}
+                    </pre>
                   </div>
                 </div>
               ))}
@@ -73,10 +123,17 @@ export default async function SettingsPage() {
       })}
 
       {Object.keys(groupedSettings).length === 0 && (
-        <div className="text-center py-16">
-          <Settings className="w-16 h-16 mx-auto mb-4 text-slate-600" />
-          <h3 className="text-lg font-medium text-white mb-2">No settings found</h3>
-          <p className="text-slate-500">System settings will appear here.</p>
+        <div style={{
+          background: t.card, borderRadius: t.radiusXl,
+          border: `1px solid ${t.border}`, padding: 60, textAlign: 'center',
+        }}>
+          <Settings size={44} color={t.borderStrong} style={{ marginBottom: 14 }} />
+          <h3 style={{ fontSize: 15, fontWeight: 700, color: t.text, margin: 0 }}>
+            No settings found
+          </h3>
+          <p style={{ fontSize: 12, color: t.textFaint, margin: '6px 0 0' }}>
+            System settings will appear here.
+          </p>
         </div>
       )}
     </div>

@@ -1,8 +1,19 @@
 // FILE: src/app/admin/page.tsx
+//
+// REFACTORED: Creamy premium theme + user-data-derived insights.
+// New "Insights" card surfaces smart observations:
+//   • % of users with incomplete profiles
+//   • Number of users who added notes
+//   • Top allergy detected across the user base
+
 import { createServerSupabaseClient } from '@/lib/supabase/server'
-import { Package, Users, Scan, AlertTriangle, TrendingUp, TrendingDown, ArrowRight, Clock, Shield, BarChart3 } from 'lucide-react'
+import {
+  Package, Users, Scan, AlertTriangle, TrendingUp, TrendingDown,
+  ArrowRight, Clock, Shield, BarChart3, Sparkles, StickyNote,
+} from 'lucide-react'
 import Link from 'next/link'
 import { formatRelativeTime, formatNumber, getActionColor, getEntityIcon } from '@/lib/admin/utils'
+import { adminTheme as t, severityStyles } from '@/lib/admin/theme'
 
 async function getDashboardStats(supabase: Awaited<ReturnType<typeof createServerSupabaseClient>>) {
   const now = Date.now()
@@ -17,8 +28,6 @@ async function getDashboardStats(supabase: Awaited<ReturnType<typeof createServe
     { count: pendingReports },
     { count: criticalReports },
     { count: newProductsWeek },
-    // Unique users: count distinct user_ids via a lightweight aggregate
-    // We select only user_id and use JS Set — but cap at 10k for performance
     { data: uniqueUsers },
   ] = await Promise.all([
     supabase.from('products').select('*', { count: 'exact', head: true }),
@@ -45,6 +54,59 @@ async function getDashboardStats(supabase: Awaited<ReturnType<typeof createServe
   }
 }
 
+// ── NEW: Smart insights from user data ──────────────────────────
+async function getUserInsights(supabase: Awaited<ReturnType<typeof createServerSupabaseClient>>) {
+  const { data: profiles } = await supabase
+    .from('profiles')
+    .select(`
+      id, health_completed, health_notes,
+      allergy_gluten, allergy_lactose, allergy_nuts, allergy_eggs, allergy_soy, allergy_shellfish,
+      diet_vegan, diet_vegetarian, diet_halal, diet_keto,
+      country
+    `)
+
+  const rows = profiles ?? []
+  const total = rows.length
+
+  if (total === 0) {
+    return {
+      total: 0, incompletePct: 0, withNotes: 0, topAllergy: null,
+      topAllergyCount: 0, topDiet: null, topDietCount: 0,
+    }
+  }
+
+  const incomplete = rows.filter(p => !p.health_completed).length
+  const withNotes  = rows.filter(p => p.health_notes && String(p.health_notes).trim().length > 0).length
+
+  const allergyCounts: Record<string, number> = {
+    gluten:    rows.filter(p => p.allergy_gluten).length,
+    lactose:   rows.filter(p => p.allergy_lactose).length,
+    nuts:      rows.filter(p => p.allergy_nuts).length,
+    eggs:      rows.filter(p => p.allergy_eggs).length,
+    soy:       rows.filter(p => p.allergy_soy).length,
+    shellfish: rows.filter(p => p.allergy_shellfish).length,
+  }
+  const topAllergyEntry = Object.entries(allergyCounts).sort((a, b) => b[1] - a[1])[0]
+
+  const dietCounts: Record<string, number> = {
+    vegan:      rows.filter(p => p.diet_vegan).length,
+    vegetarian: rows.filter(p => p.diet_vegetarian).length,
+    halal:      rows.filter(p => p.diet_halal).length,
+    keto:       rows.filter(p => p.diet_keto).length,
+  }
+  const topDietEntry = Object.entries(dietCounts).sort((a, b) => b[1] - a[1])[0]
+
+  return {
+    total,
+    incompletePct: Math.round((incomplete / total) * 100),
+    withNotes,
+    topAllergy: topAllergyEntry && topAllergyEntry[1] > 0 ? topAllergyEntry[0] : null,
+    topAllergyCount: topAllergyEntry?.[1] ?? 0,
+    topDiet: topDietEntry && topDietEntry[1] > 0 ? topDietEntry[0] : null,
+    topDietCount: topDietEntry?.[1] ?? 0,
+  }
+}
+
 async function getRecentActivity(supabase: Awaited<ReturnType<typeof createServerSupabaseClient>>) {
   const { data } = await supabase
     .from('audit_logs')
@@ -54,12 +116,7 @@ async function getRecentActivity(supabase: Awaited<ReturnType<typeof createServe
   return data ?? []
 }
 
-/**
- * Top scanned products — single aggregated query instead of N+1.
- * Uses a raw SQL RPC if available, falls back to a join-based query.
- */
 async function getTopProducts(supabase: Awaited<ReturnType<typeof createServerSupabaseClient>>) {
-  // Try a single grouped query via RPC
   const { data: rpcData, error: rpcError } = await supabase
     .rpc('get_top_scanned_products', { result_limit: 5 })
 
@@ -67,8 +124,6 @@ async function getTopProducts(supabase: Awaited<ReturnType<typeof createServerSu
     return rpcData as { id: string; name: string; brand: string | null; barcode: string; scan_count: number }[]
   }
 
-  // Fallback: fetch products and their scan counts using a Supabase aggregate join
-  // This is still 1 query per product but limited to 10 products for the fallback path
   const { data: products } = await supabase
     .from('products')
     .select('id, name, brand, barcode')
@@ -105,182 +160,242 @@ async function getPendingReports(supabase: Awaited<ReturnType<typeof createServe
 
 export default async function AdminDashboardPage() {
   const supabase = await createServerSupabaseClient()
-  const [stats, recentActivity, topProducts, pendingReports] = await Promise.all([
+  const [stats, insights, recentActivity, topProducts, pendingReports] = await Promise.all([
     getDashboardStats(supabase),
+    getUserInsights(supabase),
     getRecentActivity(supabase),
     getTopProducts(supabase),
     getPendingReports(supabase),
   ])
 
-  // Daily average scans (safe division)
   const dailyAvg = stats.scansWeek > 0 ? stats.scansWeek / 7 : 0
   const vsAvgPct = dailyAvg > 0
     ? Math.round(((stats.scansToday / dailyAvg) - 1) * 100)
     : 0
 
   return (
-    <div className="space-y-8">
-      {/* ── Stats grid ────────────────────────────────── */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+    <div style={{ fontFamily: t.font }}>
+      {/* Stat cards */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 14, marginBottom: 22 }}>
         <StatCard
-          title="Total Products"
-          value={stats.totalProducts}
-          change={stats.newProductsWeek}
-          changeLabel="new this week"
-          icon={Package}
-          color="blue"
+          title="Total Products" value={stats.totalProducts}
+          change={stats.newProductsWeek} changeLabel="new this week"
+          icon={Package} color={t.info}
         />
         <StatCard
-          title="Active Users"
-          value={stats.totalUsers}
-          change={0}
-          changeLabel=""
-          icon={Users}
-          color="green"
+          title="Active Users" value={stats.totalUsers}
+          change={0} changeLabel=""
+          icon={Users} color={t.success}
         />
         <StatCard
-          title="Scans Today"
-          value={stats.scansToday}
-          change={vsAvgPct}
-          changeLabel="vs 7-day avg"
-          icon={Scan}
-          color="purple"
+          title="Scans Today" value={stats.scansToday}
+          change={vsAvgPct} changeLabel="vs 7-day avg"
+          icon={Scan} color={t.purple}
           isPercentage
         />
         <StatCard
-          title="Pending Reports"
-          value={stats.pendingReports}
-          change={stats.criticalReports}
-          changeLabel="critical / high"
-          icon={AlertTriangle}
-          color="amber"
+          title="Pending Reports" value={stats.pendingReports}
+          change={stats.criticalReports} changeLabel="critical / high"
+          icon={AlertTriangle} color={t.warning}
           isWarning={stats.criticalReports > 0}
         />
       </div>
 
-      {/* ── Main content grid ─────────────────────────── */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      {/* ── Insights card ────────────────────────────────── */}
+      <div style={{
+        background: t.cardWarm,
+        borderRadius: t.radiusXl,
+        border: `1px solid ${t.warningBorder}`,
+        padding: '22px 26px',
+        marginBottom: 22,
+        boxShadow: t.shadowSm,
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14 }}>
+          <Sparkles size={16} color={t.warning} />
+          <h2 style={{
+            fontSize: 13, fontWeight: 800, color: t.text,
+            textTransform: 'uppercase', letterSpacing: '.06em', margin: 0,
+          }}>
+            Smart Insights
+          </h2>
+          <span style={{ fontSize: 11, color: t.textFaint, marginLeft: 'auto' }}>
+            derived from {insights.total} user {insights.total === 1 ? 'profile' : 'profiles'}
+          </span>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 14 }}>
+          <InsightTile
+            value={`${insights.incompletePct}%`}
+            text="of users have incomplete profiles"
+            tone={insights.incompletePct > 40 ? 'danger' : 'warning'}
+          />
+          <InsightTile
+            value={insights.withNotes}
+            text={insights.withNotes === 1 ? 'user added personal notes' : 'users added personal notes'}
+            tone="info"
+            icon={<StickyNote size={11} />}
+          />
+          <InsightTile
+            value={insights.topAllergy ? insights.topAllergyCount : '—'}
+            text={insights.topAllergy
+              ? `users with ${insights.topAllergy} allergy (top)`
+              : 'no allergies recorded yet'}
+            tone="danger"
+          />
+        </div>
+      </div>
+
+      {/* Main content grid */}
+      <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 18, marginBottom: 22 }}>
         {/* Recent Activity */}
-        <div className="lg:col-span-2 bg-white border border-gray-200 rounded-2xl p-6 shadow-sm">
-          <div className="flex items-center justify-between mb-6">
-            <h2 className="text-lg font-semibold text-gray-900 flex items-center gap-2">
-              <Clock className="w-5 h-5 text-blue-600" /> Recent Activity
-            </h2>
-            <Link href="/admin/audit-logs" className="text-sm text-blue-600 hover:text-blue-700 flex items-center gap-1">
-              View all <ArrowRight className="w-4 h-4" />
-            </Link>
-          </div>
+        <Card>
+          <CardHeader
+            title="Recent Activity"
+            icon={<Clock size={17} color={t.info} />}
+            actionHref="/admin/audit-logs"
+          />
           {recentActivity.length > 0 ? (
-            <div className="space-y-3">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {recentActivity.map((log: any) => (
-                <div key={log.id} className="flex items-center gap-4 p-3 rounded-xl bg-gray-50 hover:bg-gray-100 transition-colors">
-                  <div className="w-10 h-10 rounded-xl bg-gray-200 flex items-center justify-center text-lg flex-shrink-0">
+                <div key={log.id} style={{
+                  display: 'flex', alignItems: 'center', gap: 12,
+                  padding: '10px 12px', borderRadius: 12,
+                  background: t.cardMuted,
+                }}>
+                  <div style={{
+                    width: 36, height: 36, borderRadius: 10,
+                    background: 'white', border: `1px solid ${t.borderSoft}`,
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    fontSize: 16, flexShrink: 0,
+                  }}>
                     {getEntityIcon(log.entity_type)}
                   </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm text-gray-900">
-                      <span className={`font-medium ${getActionColor(log.action)}`}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <p style={{ fontSize: 13, color: t.text, margin: 0 }}>
+                      <span className={getActionColor(log.action)} style={{ fontWeight: 700 }}>
                         {log.action.charAt(0).toUpperCase() + log.action.slice(1)}
-                      </span>{' '}
-                      <span className="text-gray-500">{log.entity_type}</span>
-                      {log.entity_name && <span className="text-gray-700"> &quot;{log.entity_name}&quot;</span>}
+                      </span>
+                      <span style={{ color: t.textFaint }}> {log.entity_type}</span>
+                      {log.entity_name && (
+                        <span style={{ color: t.textBody }}> &ldquo;{log.entity_name}&rdquo;</span>
+                      )}
                     </p>
-                    <p className="text-xs text-gray-400">{formatRelativeTime(log.created_at)}</p>
+                    <p style={{ fontSize: 11, color: t.textFaint, margin: '2px 0 0' }}>
+                      {formatRelativeTime(log.created_at)}
+                    </p>
                   </div>
                 </div>
               ))}
             </div>
           ) : (
-            <div className="text-center py-12 text-gray-400">
-              <Clock className="w-12 h-12 mx-auto mb-3 opacity-30" />
-              <p className="text-sm">No recent activity</p>
-            </div>
+            <EmptyState icon={<Clock size={36} color={t.borderStrong} />} text="No recent activity" />
           )}
-        </div>
+        </Card>
 
         {/* Pending Reports */}
-        <div className="bg-white border border-gray-200 rounded-2xl p-6 shadow-sm">
-          <div className="flex items-center justify-between mb-6">
-            <h2 className="text-lg font-semibold text-gray-900 flex items-center gap-2">
-              <AlertTriangle className="w-5 h-5 text-amber-500" /> Open Reports
-            </h2>
-            <Link href="/admin/reports" className="text-sm text-blue-600 hover:text-blue-700 flex items-center gap-1">
-              View all <ArrowRight className="w-4 h-4" />
-            </Link>
-          </div>
+        <Card>
+          <CardHeader
+            title="Open Reports"
+            icon={<AlertTriangle size={17} color={t.warning} />}
+            actionHref="/admin/reports"
+          />
           {pendingReports.length > 0 ? (
-            <div className="space-y-3">
-              {pendingReports.map((report: any) => (
-                <Link
-                  key={report.id}
-                  href={`/admin/reports/${report.id}`}
-                  className="block p-3 rounded-xl bg-gray-50 hover:bg-gray-100 transition-colors"
-                >
-                  <div className="flex items-center justify-between mb-1.5">
-                    <SeverityBadge severity={report.severity} />
-                    <span className="text-xs text-gray-400">{formatRelativeTime(report.created_at)}</span>
-                  </div>
-                  <p className="text-sm text-gray-900 truncate font-medium">{report.title}</p>
-                </Link>
-              ))}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {pendingReports.map((report: any) => {
+                const sev = severityStyles[report.severity] ?? severityStyles.low
+                return (
+                  <Link key={report.id} href={`/admin/reports/${report.id}`}
+                    style={{
+                      display: 'block', padding: '10px 12px', borderRadius: 12,
+                      background: t.cardMuted, textDecoration: 'none',
+                      border: `1px solid ${t.borderSoft}`,
+                    }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between',
+                      alignItems: 'center', marginBottom: 4 }}>
+                      <span style={{
+                        fontSize: 10, fontWeight: 800,
+                        padding: '2px 8px', borderRadius: 100,
+                        background: sev.bg, color: sev.text,
+                        border: `1px solid ${sev.border}`,
+                        textTransform: 'capitalize',
+                      }}>
+                        {report.severity}
+                      </span>
+                      <span style={{ fontSize: 10, color: t.textFaint }}>
+                        {formatRelativeTime(report.created_at)}
+                      </span>
+                    </div>
+                    <p style={{ fontSize: 12.5, color: t.text, fontWeight: 600,
+                      margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {report.title}
+                    </p>
+                  </Link>
+                )
+              })}
             </div>
           ) : (
-            <div className="text-center py-12 text-gray-400">
-              <Shield className="w-12 h-12 mx-auto mb-3 opacity-30" />
-              <p className="text-sm">No pending reports</p>
-              <p className="text-xs mt-1">All clear 🎉</p>
-            </div>
+            <EmptyState icon={<Shield size={36} color={t.borderStrong} />}
+              text="No pending reports" sub="All clear 🎉" />
           )}
-        </div>
+        </Card>
       </div>
 
-      {/* ── Top scanned products ──────────────────────── */}
-      <div className="bg-white border border-gray-200 rounded-2xl p-6 shadow-sm">
-        <div className="flex items-center justify-between mb-6">
-          <h2 className="text-lg font-semibold text-gray-900 flex items-center gap-2">
-            <BarChart3 className="w-5 h-5 text-green-600" /> Top Scanned Products
-          </h2>
-          <Link href="/admin/products" className="text-sm text-blue-600 hover:text-blue-700 flex items-center gap-1">
-            View all <ArrowRight className="w-4 h-4" />
-          </Link>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full">
+      {/* Top scanned products */}
+      <Card>
+        <CardHeader
+          title="Top Scanned Products"
+          icon={<BarChart3 size={17} color={t.success} />}
+          actionHref="/admin/products"
+        />
+        <div style={{ overflowX: 'auto' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead>
-              <tr className="text-left text-xs text-gray-400 border-b border-gray-100">
-                <th className="pb-3 font-semibold">#</th>
-                <th className="pb-3 font-semibold">Product</th>
-                <th className="pb-3 font-semibold">Barcode</th>
-                <th className="pb-3 font-semibold text-right">Scans</th>
+              <tr style={{ textAlign: 'left', fontSize: 10.5, color: t.textFaint,
+                borderBottom: `1px solid ${t.borderSoft}`,
+                textTransform: 'uppercase', letterSpacing: '.07em' }}>
+                <th style={{ padding: '10px 0', fontWeight: 700 }}>#</th>
+                <th style={{ padding: '10px 0', fontWeight: 700 }}>Product</th>
+                <th style={{ padding: '10px 0', fontWeight: 700 }}>Barcode</th>
+                <th style={{ padding: '10px 0', fontWeight: 700, textAlign: 'right' }}>Scans</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-gray-50">
+            <tbody>
               {topProducts.map((product, index) => (
-                <tr key={product.id} className="hover:bg-gray-50 transition-colors">
-                  <td className="py-3 pr-4">
-                    <span className="w-7 h-7 rounded-lg bg-gray-100 flex items-center justify-center text-sm font-bold text-gray-500 inline-flex">
+                <tr key={product.id} style={{ borderBottom: `1px solid ${t.borderSoft}` }}>
+                  <td style={{ padding: '12px 16px 12px 0' }}>
+                    <span style={{
+                      display: 'inline-flex', width: 28, height: 28, borderRadius: 8,
+                      background: t.cardMuted, border: `1px solid ${t.borderSoft}`,
+                      alignItems: 'center', justifyContent: 'center',
+                      fontSize: 12, fontWeight: 800, color: t.textMuted,
+                    }}>
                       {index + 1}
                     </span>
                   </td>
-                  <td className="py-3">
-                    <div>
-                      <p className="text-sm font-semibold text-gray-900">{product.name}</p>
-                      {product.brand && <p className="text-xs text-gray-400">{product.brand}</p>}
-                    </div>
+                  <td style={{ padding: '12px 0' }}>
+                    <div style={{ fontSize: 13, fontWeight: 700, color: t.text }}>{product.name}</div>
+                    {product.brand && (
+                      <div style={{ fontSize: 11, color: t.textFaint }}>{product.brand}</div>
+                    )}
                   </td>
-                  <td className="py-3">
-                    <code className="text-xs text-gray-500 bg-gray-100 px-2 py-1 rounded-md font-mono">
+                  <td style={{ padding: '12px 0' }}>
+                    <code style={{
+                      fontSize: 11, color: t.textMuted,
+                      background: t.cardMuted, padding: '3px 8px',
+                      borderRadius: 6, fontFamily: 'ui-monospace, monospace',
+                    }}>
                       {product.barcode}
                     </code>
                   </td>
-                  <td className="py-3 text-right">
-                    <span className="text-sm font-bold text-gray-900">{formatNumber(product.scan_count)}</span>
+                  <td style={{ padding: '12px 0', textAlign: 'right',
+                    fontSize: 14, fontWeight: 800, color: t.text }}>
+                    {formatNumber(product.scan_count)}
                   </td>
                 </tr>
               ))}
               {topProducts.length === 0 && (
                 <tr>
-                  <td colSpan={4} className="py-10 text-center text-gray-400 text-sm">
+                  <td colSpan={4} style={{ padding: 40, textAlign: 'center',
+                    color: t.textFaint, fontSize: 13 }}>
                     No scan data yet
                   </td>
                 </tr>
@@ -288,24 +403,91 @@ export default async function AdminDashboardPage() {
             </tbody>
           </table>
         </div>
-      </div>
+      </Card>
     </div>
   )
 }
 
-/* ── Sub-components ─────────────────────────────────── */
+// ─────────────────────────────────────────────────────────────
+// Building blocks
+// ─────────────────────────────────────────────────────────────
 
-function SeverityBadge({ severity }: { severity: string }) {
-  const map: Record<string, string> = {
-    critical: 'bg-red-100 text-red-700 border-red-200',
-    high: 'bg-orange-100 text-orange-700 border-orange-200',
-    medium: 'bg-yellow-100 text-yellow-700 border-yellow-200',
-    low: 'bg-gray-100 text-gray-600 border-gray-200',
-  }
+function Card({ children }: { children: React.ReactNode }) {
   return (
-    <span className={`text-xs px-2 py-0.5 rounded-full border font-semibold ${map[severity] ?? map.low}`}>
-      {severity}
-    </span>
+    <div style={{
+      background: t.card, borderRadius: t.radiusXl,
+      border: `1px solid ${t.border}`,
+      padding: '22px 24px',
+      boxShadow: t.shadowSm,
+    }}>
+      {children}
+    </div>
+  )
+}
+
+function CardHeader({ title, icon, actionHref }: {
+  title: string; icon: React.ReactNode; actionHref?: string
+}) {
+  return (
+    <div style={{
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+      marginBottom: 16,
+    }}>
+      <h2 style={{
+        display: 'flex', alignItems: 'center', gap: 8,
+        fontSize: 14, fontWeight: 800, color: t.text, margin: 0,
+      }}>
+        {icon} {title}
+      </h2>
+      {actionHref && (
+        <Link href={actionHref} style={{
+          display: 'flex', alignItems: 'center', gap: 4,
+          fontSize: 12, fontWeight: 700, color: t.info, textDecoration: 'none',
+        }}>
+          View all <ArrowRight size={13} />
+        </Link>
+      )}
+    </div>
+  )
+}
+
+function EmptyState({ icon, text, sub }: { icon: React.ReactNode; text: string; sub?: string }) {
+  return (
+    <div style={{ textAlign: 'center', padding: '40px 20px', color: t.textFaint }}>
+      <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 10 }}>{icon}</div>
+      <p style={{ fontSize: 13, margin: 0 }}>{text}</p>
+      {sub && <p style={{ fontSize: 11, margin: '4px 0 0' }}>{sub}</p>}
+    </div>
+  )
+}
+
+function InsightTile({ value, text, tone, icon }: {
+  value: string | number
+  text: string
+  tone: 'danger' | 'warning' | 'info' | 'success'
+  icon?: React.ReactNode
+}) {
+  const toneColor = {
+    danger: t.danger, warning: t.warning, info: t.info, success: t.success,
+  }[tone]
+  return (
+    <div style={{
+      background: t.card, borderRadius: t.radiusLg,
+      border: `1px solid ${t.border}`,
+      padding: '14px 16px',
+    }}>
+      <div style={{
+        display: 'flex', alignItems: 'baseline', gap: 6, marginBottom: 4,
+      }}>
+        {icon && <span style={{ color: toneColor }}>{icon}</span>}
+        <span style={{ fontSize: 26, fontWeight: 900, color: toneColor, letterSpacing: '-1px' }}>
+          {value}
+        </span>
+      </div>
+      <div style={{ fontSize: 12, color: t.textMuted, lineHeight: 1.35 }}>
+        {text}
+      </div>
+    </div>
   )
 }
 
@@ -322,30 +504,44 @@ function StatCard({
   isWarning?: boolean
 }) {
   const isPositive = change >= 0
-  const colorClasses: Record<string, string> = {
-    blue:   'bg-blue-50 text-blue-600',
-    green:  'bg-green-50 text-green-600',
-    purple: 'bg-purple-50 text-purple-600',
-    amber:  'bg-amber-50 text-amber-600',
-  }
-
   return (
-    <div className="bg-white border border-gray-200 rounded-2xl p-5 hover:shadow-md transition-shadow">
-      <div className="flex items-start justify-between mb-4">
-        <div className={`p-2.5 rounded-xl ${colorClasses[color]}`}>
-          <Icon className="w-5 h-5" />
+    <div style={{
+      background: t.card, borderRadius: t.radiusLg,
+      border: `1px solid ${t.border}`,
+      padding: 20, boxShadow: t.shadowSm,
+      transition: 'box-shadow .2s',
+    }}>
+      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 14 }}>
+        <div style={{
+          padding: 10, borderRadius: 12,
+          background: `${color}12`, color,
+        }}>
+          <Icon size={18} />
         </div>
         {change !== 0 && (
-          <div className={`flex items-center gap-1 text-xs font-semibold ${isWarning ? 'text-amber-600' : isPositive ? 'text-green-600' : 'text-red-500'}`}>
-            {!isWarning && (isPositive ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />)}
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: 3,
+            fontSize: 11, fontWeight: 800,
+            color: isWarning ? t.warning : isPositive ? t.success : t.danger,
+          }}>
+            {!isWarning && (isPositive ? <TrendingUp size={11} /> : <TrendingDown size={11} />)}
             <span>{isPercentage ? `${change > 0 ? '+' : ''}${change}%` : `+${change}`}</span>
           </div>
         )}
       </div>
-      <p className="text-3xl font-bold text-gray-900 mb-1 tabular-nums">{formatNumber(value)}</p>
-      <p className="text-sm text-gray-500 font-medium">{title}</p>
+      <p style={{
+        fontSize: 28, fontWeight: 900, color: t.text,
+        margin: '0 0 3px', letterSpacing: '-1px',
+      }}>
+        {formatNumber(value)}
+      </p>
+      <p style={{ fontSize: 12.5, color: t.textFaint, fontWeight: 600, margin: 0 }}>
+        {title}
+      </p>
       {change !== 0 && changeLabel && (
-        <p className="text-xs text-gray-400 mt-1">{changeLabel}</p>
+        <p style={{ fontSize: 10.5, color: t.textGhost, margin: '2px 0 0' }}>
+          {changeLabel}
+        </p>
       )}
     </div>
   )

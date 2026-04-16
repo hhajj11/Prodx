@@ -1,5 +1,5 @@
 'use client'
-// FILE: src/app/scan/page.tsx
+// FILE: src/app/(app)/scan/page.tsx
 
 import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'

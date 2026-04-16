@@ -1,7 +1,7 @@
 'use client'
 // FILE: src/components/product/supply-chain-map.tsx
 // Leaflet map showing animated product route: factory → hubs → user location
-
+import { SupplyChainRoadmap } from './supply-chain-roadmap'
 import 'leaflet/dist/leaflet.css'
 import { useEffect, useRef, useState } from 'react'
 import { MapPin, Truck, Package, Navigation } from 'lucide-react'
@@ -21,15 +21,6 @@ interface SupplyChainMapProps {
   waypoints: Waypoint[]
   productName: string
   userCountry: string | null
-}
-
-// Icons per step label
-const STEP_ICONS: Record<string, React.ReactNode> = {
-  'Factory': <Package size={13} />,
-  'Origin': <Package size={13} />,
-  'Brand Origin': <Package size={13} />,
-  'Distribution Hub': <Truck size={13} />,
-  'Your Location': <Navigation size={13} />,
 }
 
 export function SupplyChainMap({
@@ -312,200 +303,13 @@ export function SupplyChainMap({
         <div ref={mapRef} style={{ height: '100%', width: '100%' }} />
       </div>
 
-      {/* Step timeline below map */}
-      <div
-        style={{
-          padding: '16px 24px 20px',
-          borderTop: '1px solid rgba(0,0,0,.06)',
-          background: '#FDFBF8',
-        }}
-      >
-        {/* Progress track */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 0,
-            marginBottom: 14,
-            position: 'relative',
-          }}
-        >
-          {waypoints.map((wp, i) => (
-            <div
-              key={i}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                flex: i < waypoints.length - 1 ? 1 : 0,
-              }}
-            >
-              {/* Node */}
-              <button
-                onClick={() => setActiveStep(i)}
-                style={{
-                  width: 32,
-                  height: 32,
-                  borderRadius: '50%',
-                  border: 'none',
-                  background: i <= activeStep ? wp.color : 'rgba(0,0,0,.08)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  flexShrink: 0,
-                  transition: 'all .35s cubic-bezier(.34,1.56,.64,1)',
-                  color: i <= activeStep ? 'white' : '#aaa',
-                  boxShadow:
-                    i === activeStep
-                      ? `0 0 0 4px ${wp.color}25, 0 4px 12px ${wp.color}40`
-                      : 'none',
-                  transform: i === activeStep ? 'scale(1.15)' : 'scale(1)',
-                }}
-              >
-                {i < activeStep ? (
-                  <svg width="12" height="12" viewBox="0 0 12 12">
-                    <path
-                      d="M2 6l3 3 5-5"
-                      stroke="white"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      fill="none"
-                    />
-                  </svg>
-                ) : (
-                  STEP_ICONS[wp.label] ?? <MapPin size={13} />
-                )}
-              </button>
-
-              {/* Connector */}
-              {i < waypoints.length - 1 && (
-                <div
-                  style={{
-                    flex: 1,
-                    height: 3,
-                    borderRadius: 2,
-                    position: 'relative',
-                    overflow: 'hidden',
-                    background: 'rgba(0,0,0,.07)',
-                  }}
-                >
-                  <div
-                    style={{
-                      position: 'absolute',
-                      inset: 0,
-                      borderRadius: 2,
-                      background: waypoints[i].color,
-                      transform: i < activeStep ? 'scaleX(1)' : 'scaleX(0)',
-                      transformOrigin: 'left',
-                      transition: 'transform .5s cubic-bezier(.4,0,.2,1)',
-                    }}
-                  />
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-
-        {/* Active waypoint detail */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'flex-start',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 10,
-          }}
-        >
-          <div>
-            <div
-              style={{
-                fontSize: 10,
-                fontWeight: 800,
-                color: waypoints[activeStep]?.color,
-                letterSpacing: '.08em',
-                textTransform: 'uppercase',
-                marginBottom: 3,
-              }}
-            >
-              {`Step ${activeStep + 1} of ${waypoints.length}`} ·{' '}
-              {waypoints[activeStep]?.label}
-            </div>
-            <div
-              style={{
-                fontSize: 17,
-                fontWeight: 900,
-                color: '#0D0D0D',
-                letterSpacing: '-0.5px',
-                marginBottom: 2,
-              }}
-            >
-              {waypoints[activeStep]?.city}
-            </div>
-            <div style={{ fontSize: 13, color: '#888' }}>
-              {waypoints[activeStep]?.country}
-            </div>
-          </div>
-
-          {/* All-steps mini list */}
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 5,
-              alignItems: 'flex-end',
-            }}
-          >
-            {waypoints.map((wp, i) => (
-              <div
-                key={i}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 7,
-                  fontSize: 11,
-                  fontWeight: i === activeStep ? 700 : 500,
-                  color: i === activeStep ? wp.color : '#bbb',
-                  transition: 'color .2s',
-                }}
-              >
-                <div
-                  style={{
-                    width: 6,
-                    height: 6,
-                    borderRadius: '50%',
-                    background: i <= activeStep ? wp.color : 'rgba(0,0,0,.1)',
-                    flexShrink: 0,
-                    transition: 'background .3s',
-                  }}
-                />
-                {wp.city}
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Auto-progress bar */}
-        <div
-          style={{
-            height: 2,
-            background: 'rgba(0,0,0,.06)',
-            borderRadius: 1,
-            marginTop: 14,
-            overflow: 'hidden',
-          }}
-        >
-          <div
-            key={activeStep}
-            style={{
-              height: '100%',
-              borderRadius: 1,
-              background: waypoints[activeStep]?.color,
-              animation: 'scProgress 2.2s linear forwards',
-            }}
-          />
-        </div>
-        <style>{`@keyframes scProgress{from{width:0%}to{width:100%}}`}</style>
+ <div style={{ padding: '20px 24px 24px', borderTop: '1px solid rgba(0,0,0,.06)', background: '#FDFBF8' }}>
+        <SupplyChainRoadmap
+          waypoints={waypoints}
+          activeStep={activeStep}
+          onStepClick={setActiveStep}
+          productName={productName}
+        />
       </div>
     </div>
   )

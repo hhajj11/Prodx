@@ -1,4 +1,4 @@
-// FILE: src/app/(app)/profile/health/page.tsx
+// FILE: src/app/(app)/profile/page.tsx
 // Health profile setup — multi-section form for health conditions, allergies, diet, goals
 'use client'
 
@@ -28,6 +28,7 @@ const DEFAULT_PROFILE: UserHealthProfile = {
   goal_weight_loss: false, goal_muscle: false, goal_heart_health: false,
   goal_diabetes_mgmt: false, goal_general: true,
   health_notes: null, health_completed: false,
+  full_name: null, interests: null,
 }
 
 export default function HealthProfilePage() {

@@ -8,15 +8,24 @@ import { Check, X, ArrowRight, Sparkles } from 'lucide-react'
 import type { ProfileCompleteness } from '@/lib/profile-completeness'
 
 const DISMISS_KEY_PREFIX = 'prodx:profile-popover-dismissed:'
-const DISMISS_TTL_MS = 24 * 60 * 60 * 1000 // 24h
+const DISMISS_TTL_MS = 24 * 60 * 60 * 1000 // 24 h
 
+/**
+ * Returns true if the popover should be shown for this user, i.e. either:
+ *   - they have never dismissed it, or
+ *   - the 24-hour dismiss window has elapsed.
+ */
 export function shouldShowPopoverForUser(userId: string): boolean {
   if (typeof window === 'undefined') return false
-  const raw = localStorage.getItem(DISMISS_KEY_PREFIX + userId)
-  if (!raw) return true
-  const ts = Number(raw)
-  if (!Number.isFinite(ts)) return true
-  return Date.now() - ts > DISMISS_TTL_MS
+  try {
+    const raw = localStorage.getItem(DISMISS_KEY_PREFIX + userId)
+    if (!raw) return true
+    const ts = Number(raw)
+    if (!Number.isFinite(ts)) return true
+    return Date.now() - ts > DISMISS_TTL_MS
+  } catch {
+    return true
+  }
 }
 
 interface Props {
@@ -36,7 +45,7 @@ export default function ProfileCompletionPopover({
 }: Props) {
   const popoverRef = useRef<HTMLDivElement | null>(null)
 
-  // ── Outside click ───────────────────────────────────────────────
+  // ── Outside-click to close ───────────────────────────────────
   useEffect(() => {
     if (!open) return
     function handle(e: MouseEvent) {
@@ -49,7 +58,7 @@ export default function ProfileCompletionPopover({
     return () => document.removeEventListener('mousedown', handle)
   }, [open, onClose, anchorRef])
 
-  // ── Escape key ──────────────────────────────────────────────────
+  // ── Escape key to close ──────────────────────────────────────
   useEffect(() => {
     if (!open) return
     function handle(e: KeyboardEvent) {
@@ -59,16 +68,17 @@ export default function ProfileCompletionPopover({
     return () => window.removeEventListener('keydown', handle)
   }, [open, onClose])
 
+  // ── Dismiss: write timestamp to localStorage, then close ────
   function handleDismiss() {
     try {
       localStorage.setItem(DISMISS_KEY_PREFIX + userId, String(Date.now()))
     } catch {
-      // ignore quota / privacy-mode errors
+      // Ignore quota / private-mode errors
     }
     onClose()
   }
 
-  // Don't render anything if profile is already complete.
+  // Never render if profile is already complete
   if (!completeness || completeness.isComplete) return null
 
   const { percentage, completedCount, totalCount, sections } = completeness
@@ -79,8 +89,8 @@ export default function ProfileCompletionPopover({
         <motion.div
           ref={popoverRef}
           initial={{ opacity: 0, y: -8, scale: 0.98 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: -8, scale: 0.98 }}
+          animate={{ opacity: 1, y: 0,  scale: 1 }}
+          exit={{    opacity: 0, y: -8, scale: 0.98 }}
           transition={{ duration: 0.22, ease: [0.4, 0, 0.2, 1] }}
           style={{
             position: 'absolute',
@@ -98,7 +108,7 @@ export default function ProfileCompletionPopover({
           role="dialog"
           aria-label="Complete your profile"
         >
-          {/* Header */}
+          {/* ── Header ── */}
           <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 14 }}>
             <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
               <div style={{
@@ -135,22 +145,19 @@ export default function ProfileCompletionPopover({
             </button>
           </div>
 
-          {/* Description */}
+          {/* ── Description ── */}
           <p style={{ fontSize: 12.5, color: '#6b6059', lineHeight: 1.55, margin: '0 0 14px' }}>
             Personalized safety verdicts need a few details about your health, diet, and goals.
           </p>
 
-          {/* Progress bar */}
+          {/* ── Progress bar ── */}
           <div style={{ marginBottom: 16 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
               <span style={{ fontSize: 11, fontWeight: 700, color: '#6b6059', textTransform: 'uppercase', letterSpacing: '.05em' }}>
                 Profile {percentage}% complete
               </span>
             </div>
-            <div style={{
-              height: 6, borderRadius: 100,
-              background: 'rgba(0,0,0,.06)', overflow: 'hidden',
-            }}>
+            <div style={{ height: 6, borderRadius: 100, background: 'rgba(0,0,0,.06)', overflow: 'hidden' }}>
               <motion.div
                 initial={{ width: 0 }}
                 animate={{ width: `${percentage}%` }}
@@ -164,7 +171,7 @@ export default function ProfileCompletionPopover({
             </div>
           </div>
 
-          {/* Checklist */}
+          {/* ── Section checklist ── */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 16 }}>
             {sections.map(section => (
               <div
@@ -197,7 +204,7 @@ export default function ProfileCompletionPopover({
             ))}
           </div>
 
-          {/* CTA */}
+          {/* ── CTA ── */}
           <Link
             href="/profile/health"
             onClick={onClose}

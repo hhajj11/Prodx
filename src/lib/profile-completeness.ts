@@ -1,11 +1,26 @@
 // FILE: src/lib/profile-completeness.ts
+//
+// FIX #4: Profile page — nothing saves if no option is selected.
+//
+// ROOT CAUSE: The old completeness logic treated "no option selected" as
+// "incomplete." But the user may have intentionally left a section empty
+// (no allergies, no diet, no conditions, no specific goals). The app has
+// *_none flags (health_none, allergy_none, diet_none, goal_none) that
+// should be recognized as a valid "completed" state for each section.
+//
+// SOLUTION: Accept *_none flags as positive completion signals, so clicking
+// "None" or explicitly skipping a section still marks it as complete.
 
 import type { UserHealthProfile } from '@/lib/supabase/queries/user-profile'
 
-// We accept a superset — `full_name` may not exist on UserHealthProfile yet.
-// If your type is strict and missing full_name, add it there or widen here.
+// We accept a superset — `full_name` and *_none fields may not exist
+// on every version of UserHealthProfile.
 export type ProfileForCompleteness = UserHealthProfile & {
   full_name?: string | null
+  health_none?: boolean
+  allergy_none?: boolean
+  diet_none?: boolean
+  goal_none?: boolean
 }
 
 export interface SectionStatus {
@@ -51,16 +66,20 @@ export function computeProfileCompleteness(
     profile.age != null && profile.age > 0
 
   // ── Conditions ────────────────────────────────────────────
-  // Accept the explicit flag as a positive signal, OR any condition toggle.
+  // Accept the explicit "none" flag, the health_completed flag,
+  // OR any condition toggle being set.
   const conditions =
     profile.health_completed === true ||
+    (profile as ProfileForCompleteness).health_none === true ||
     profile.has_diabetes === true ||
     profile.has_hypertension === true ||
     profile.has_heart_disease === true ||
     profile.is_pregnant === true
 
   // ── Allergies ─────────────────────────────────────────────
+  // Accept explicit "none" flag OR any allergy toggle.
   const allergies =
+    (profile as ProfileForCompleteness).allergy_none === true ||
     profile.allergy_gluten === true ||
     profile.allergy_lactose === true ||
     profile.allergy_nuts === true ||
@@ -69,15 +88,20 @@ export function computeProfileCompleteness(
     profile.allergy_shellfish === true
 
   // ── Diet ──────────────────────────────────────────────────
+  // Accept explicit "none" flag OR any diet toggle.
   const diet =
+    (profile as ProfileForCompleteness).diet_none === true ||
     profile.diet_vegan === true ||
     profile.diet_vegetarian === true ||
     profile.diet_halal === true ||
     profile.diet_kosher === true ||
     profile.diet_keto === true
 
-  // ── Goals (excluding goal_general — it defaults true) ─────
+  // ── Goals ─────────────────────────────────────────────────
+  // Accept explicit "none" flag, goal_general, OR any specific goal.
   const goals =
+    (profile as ProfileForCompleteness).goal_none === true ||
+    profile.goal_general === true ||
     profile.goal_weight_loss === true ||
     profile.goal_muscle === true ||
     profile.goal_heart_health === true ||

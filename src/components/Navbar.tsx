@@ -1,12 +1,24 @@
 'use client'
 // FILE: src/components/Navbar.tsx
-
+//
+// FIX #3: Profile completion notification appears during registration.
+//
+// ROOT CAUSE: The auto-open popover effect fires whenever
+// user + completeness + sessionStorage flag are all truthy. But the Navbar
+// renders on ALL pages including /auth/register and /auth/callback. When
+// Supabase auto-confirms the user (no email verification), the user becomes
+// authenticated while still on the auth page, triggering the popover.
+//
+// SOLUTION: Add a pathname check — only auto-open the popover when the user
+// is on the /dashboard route (first arrival after registration). Never on
+// /auth/* routes.
 
 import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter, usePathname } from 'next/navigation'
 import {
-  ArrowRight, Home, LayoutDashboard, LogOut, ShieldCheck, User, UserCircle2,
+  ArrowRight, Home, LayoutDashboard, LogOut,
+  ShieldCheck, User, UserCircle2,
 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { useAuth } from '@/components/providers/auth-provider'
@@ -15,29 +27,33 @@ import {
   type ProfileForCompleteness,
   type ProfileCompleteness,
 } from '@/lib/profile-completeness'
-import ProfileCompletionPopover from '@/components/ProfileCompletionPopover'
+import ProfileCompletionPopover, {
+  shouldShowPopoverForUser,
+} from '@/components/ProfileCompletionPopover'
+
+// Written by register/page.tsx after a successful sign-up.
+// Navbar reads and clears it to fire the auto-open exactly once.
+const POST_REGISTER_KEY = 'prodx:just-registered'
+
+// Routes where we should NEVER auto-open the popover
+const AUTH_ROUTES = ['/auth/login', '/auth/register', '/auth/callback', '/auth/forgot-password', '/auth/reset-password']
 
 type Role = 'guest' | 'user' | 'admin'
 
 export default function Navbar() {
   const { user, loading, signOut } = useAuth()
-  const [role, setRole] = useState<Role>('guest')
-  const [menuOpen, setMenu] = useState(false)
+  const [role,        setRole]        = useState<Role>('guest')
+  const [menuOpen,    setMenu]        = useState(false)
   const [completeness, setCompleteness] = useState<ProfileCompleteness | null>(null)
   const [popoverOpen, setPopoverOpen] = useState(false)
   const profileBtnRef = useRef<HTMLAnchorElement | null>(null)
   const router   = useRouter()
   const pathname = usePathname()
 
-  // ── Resolve admin role whenever the user changes ────────────────
+  // ── Resolve admin role ───────────────────────────────────────
   useEffect(() => {
     let cancelled = false
-
-    if (!user) {
-      setRole('guest')
-      setCompleteness(null)
-      return
-    }
+    if (!user) { setRole('guest'); setCompleteness(null); return }
 
     const supabase = createClient()
     supabase
@@ -53,8 +69,7 @@ export default function Navbar() {
     return () => { cancelled = true }
   }, [user])
 
-  // ── Fetch profile for completeness check ────────────────────────
-  // Lightweight: we only pull the columns the helper needs.
+  // ── Fetch profile completeness ───────────────────────────────
   useEffect(() => {
     let cancelled = false
     if (!user) return
@@ -65,9 +80,13 @@ export default function Navbar() {
       .select(`
         full_name, country, age, health_completed,
         has_diabetes, has_hypertension, has_heart_disease, is_pregnant,
+        health_none,
         allergy_gluten, allergy_lactose, allergy_nuts, allergy_eggs, allergy_soy, allergy_shellfish,
+        allergy_none,
         diet_vegan, diet_vegetarian, diet_halal, diet_kosher, diet_keto,
-        goal_weight_loss, goal_muscle, goal_heart_health, goal_diabetes_mgmt, goal_general
+        diet_none,
+        goal_weight_loss, goal_muscle, goal_heart_health, goal_diabetes_mgmt, goal_general,
+        goal_none
       `)
       .eq('id', user.id)
       .maybeSingle()
@@ -77,8 +96,44 @@ export default function Navbar() {
       })
 
     return () => { cancelled = true }
-  }, [user, pathname]) // recompute on navigation (e.g. after saving profile)
+  }, [user, pathname])
 
+  // ── Auto-open popover after registration ─────────────────────
+  //
+  // register/page.tsx sets sessionStorage[POST_REGISTER_KEY] = userId
+  // immediately after a successful sign-up. When the user subsequently
+  // logs in and the Navbar has both a resolved user AND freshly-fetched
+  // completeness data, we read the flag exactly once, clear it, and open
+  // the popover — giving them a smooth post-onboarding nudge.
+  //
+  // FIX: Only auto-open when on /dashboard, NEVER on auth routes.
+  // This prevents the popover from appearing during registration.
+  useEffect(() => {
+    if (!user || !completeness) return
+    if (completeness.isComplete) return
+    if (!shouldShowPopoverForUser(user.id)) return
+
+    // ── FIX: Block auto-open on auth routes ──────────────────
+    const isOnAuthRoute = AUTH_ROUTES.some(route => pathname.startsWith(route))
+    if (isOnAuthRoute) return
+
+    // Only auto-open on dashboard (first arrival after registration)
+    if (!pathname.startsWith('/dashboard')) return
+
+    try {
+      const storedId = sessionStorage.getItem(POST_REGISTER_KEY)
+      if (storedId === user.id) {
+        sessionStorage.removeItem(POST_REGISTER_KEY)
+        // Short delay so the navbar fully renders before the popover appears
+        const t = setTimeout(() => setPopoverOpen(true), 450)
+        return () => clearTimeout(t)
+      }
+    } catch {
+      // sessionStorage unavailable (private browsing, etc.) — skip silently
+    }
+  }, [user?.id, completeness, pathname])
+
+  // ── Sign-out handler ─────────────────────────────────────────
   async function handleSignOut() {
     setMenu(false)
     setPopoverOpen(false)
@@ -87,11 +142,9 @@ export default function Navbar() {
     router.refresh()
   }
 
-  // Home + public nav links — Home is visible to everyone
   const NAV_LINKS: [string, string, string?][] = [
     ['Scan',      '/scan'],
     ['Search',    '/search'],
-    ['Origins',   '/origins', '#C17B2F'],
     ['Dashboard', '/dashboard'],
   ]
 
@@ -107,7 +160,12 @@ export default function Navbar() {
         borderBottom: '1px solid rgba(0,0,0,.07)',
       }}
     >
-      <div style={{ maxWidth: 1200, margin: '0 auto', padding: '14px 28px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
+      <div style={{
+        maxWidth: 1200, margin: '0 auto',
+        padding: '14px 28px',
+        display: 'flex', alignItems: 'center',
+        justifyContent: 'space-between', gap: 16,
+      }}>
         {/* Logo */}
         <Link href="/" style={{ display: 'flex', alignItems: 'center', gap: 12, textDecoration: 'none', flexShrink: 0 }}>
           <div style={{ width: 38, height: 38, background: '#0D0D0D', borderRadius: 12, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -121,8 +179,8 @@ export default function Navbar() {
 
         {/* Nav links */}
         <nav style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', justifyContent: 'center' }}>
-          {/* Home pill — visible to everyone */}
-          <Link href="/"
+          <Link
+            href="/"
             style={{
               display: 'inline-flex', alignItems: 'center', gap: 6,
               padding: '8px 16px', borderRadius: 100, fontSize: 14,
@@ -138,12 +196,15 @@ export default function Navbar() {
             <Home size={14} /> Home
           </Link>
 
-          {NAV_LINKS.map(([label, href, color]) => (
-            <Link key={label} href={href}
+          {NAV_LINKS.map(([label, href, accent]) => (
+            <Link
+              key={href}
+              href={href}
               style={{
-                padding: '8px 18px', borderRadius: 100, fontSize: 14,
+                display: 'inline-flex', alignItems: 'center', gap: 6,
+                padding: '8px 16px', borderRadius: 100, fontSize: 14,
                 fontWeight: isActive(href) ? 700 : 500,
-                color: isActive(href) ? '#0D0D0D' : (color ?? '#444'),
+                color: isActive(href) ? (accent ?? '#0D0D0D') : '#444',
                 textDecoration: 'none',
                 background: isActive(href) ? 'rgba(0,0,0,.07)' : 'transparent',
                 transition: 'all .2s',
@@ -154,41 +215,24 @@ export default function Navbar() {
               {label}
             </Link>
           ))}
-
-          {role === 'admin' && (
-            <Link href="/admin"
-              style={{
-                padding: '8px 18px', borderRadius: 100, fontSize: 14,
-                fontWeight: isActive('/admin') ? 700 : 600, color: '#7C3AED',
-                textDecoration: 'none',
-                background: isActive('/admin') ? 'rgba(124,58,237,.1)' : 'transparent',
-                display: 'flex', alignItems: 'center', gap: 6,
-                border: '1.5px solid rgba(124,58,237,.25)',
-                transition: 'all .2s',
-              }}
-              onMouseEnter={e => { e.currentTarget.style.background = 'rgba(124,58,237,.1)' }}
-              onMouseLeave={e => { e.currentTarget.style.background = isActive('/admin') ? 'rgba(124,58,237,.1)' : 'transparent' }}
-            >
-              <ShieldCheck size={14} /> Admin
-            </Link>
-          )}
         </nav>
 
-        {/* Right side — guest vs logged-in */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+        {/* Right section */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {loading ? (
+            // Reserve space to prevent layout shift during auth resolution
             <div style={{ width: 260, height: 40 }} aria-hidden="true" />
           ) : user ? (
             <>
-              {/* ── Profile pill (logged-in only) + popover anchor ── */}
+              {/* ── Profile pill + popover ─────────────────────── */}
               <div style={{ position: 'relative' }}>
                 <Link
                   ref={profileBtnRef}
                   href="/profile/health"
-                  onClick={(e) => {
-                    // If popover is closed and profile is incomplete, open
-                    // the popover instead of navigating away. Click again
-                    // (or "Complete now") to actually navigate.
+                  onClick={e => {
+                    // If popover is closed AND profile is incomplete:
+                    // intercept the click to open the popover first.
+                    // A second click (or the "Complete now" CTA) navigates.
                     if (!popoverOpen && showIncompleteDot) {
                       e.preventDefault()
                       setPopoverOpen(true)
@@ -198,12 +242,10 @@ export default function Navbar() {
                     display: 'inline-flex', alignItems: 'center', gap: 8,
                     padding: '8px 16px', borderRadius: 100, fontSize: 14,
                     fontWeight: isActive('/profile/health') ? 700 : 600,
-                    color: '#0D0D0D',
-                    textDecoration: 'none',
+                    color: '#0D0D0D', textDecoration: 'none',
                     background: isActive('/profile/health') || popoverOpen ? 'rgba(0,0,0,.07)' : 'white',
                     border: '1.5px solid rgba(0,0,0,.1)',
-                    transition: 'all .2s',
-                    position: 'relative',
+                    transition: 'all .2s', position: 'relative',
                   }}
                   onMouseEnter={e => { e.currentTarget.style.background = 'rgba(0,0,0,.07)' }}
                   onMouseLeave={e => {
@@ -218,8 +260,7 @@ export default function Navbar() {
                     <span
                       aria-label="Profile incomplete"
                       style={{
-                        position: 'absolute',
-                        top: 4, right: 6,
+                        position: 'absolute', top: 4, right: 6,
                         width: 9, height: 9, borderRadius: '50%',
                         background: '#C17B2F',
                         border: '2px solid #F0EDE8',
@@ -229,8 +270,6 @@ export default function Navbar() {
                   )}
                 </Link>
 
-                {/* Popover rendered whenever open. Positioning is absolute
-                    relative to this wrapper. */}
                 <ProfileCompletionPopover
                   open={popoverOpen}
                   onClose={() => setPopoverOpen(false)}
@@ -240,7 +279,7 @@ export default function Navbar() {
                 />
               </div>
 
-              {/* ── User dropdown (unchanged from v2) ──────────── */}
+              {/* ── User dropdown ──────────────────────────────── */}
               <div style={{ position: 'relative' }}>
                 <button
                   onClick={() => setMenu(m => !m)}
@@ -255,7 +294,9 @@ export default function Navbar() {
                 >
                   <div style={{
                     width: 26, height: 26, borderRadius: '50%',
-                    background: role === 'admin' ? 'linear-gradient(135deg,#7C3AED,#4F46E5)' : '#0D0D0D',
+                    background: role === 'admin'
+                      ? 'linear-gradient(135deg,#7C3AED,#4F46E5)'
+                      : '#0D0D0D',
                     display: 'flex', alignItems: 'center', justifyContent: 'center',
                   }}>
                     {role === 'admin'
@@ -276,7 +317,9 @@ export default function Navbar() {
                   }}>
                     <div style={{ padding: '10px 12px', marginBottom: 4, borderBottom: '1px solid rgba(0,0,0,.06)' }}>
                       <div style={{ fontSize: 12, color: '#aaa', marginBottom: 2 }}>Signed in as</div>
-                      <div style={{ fontSize: 13, fontWeight: 700, color: '#0D0D0D', overflow: 'hidden', textOverflow: 'ellipsis' }}>{user.email}</div>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: '#0D0D0D', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {user.email}
+                      </div>
                       {role === 'admin' && (
                         <div style={{ marginTop: 4, display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10, fontWeight: 700, color: '#7C3AED', background: 'rgba(124,58,237,.08)', padding: '2px 8px', borderRadius: 100, textTransform: 'uppercase', letterSpacing: '.05em' }}>
                           <ShieldCheck size={9} /> Admin
@@ -302,7 +345,8 @@ export default function Navbar() {
                       </Link>
                     ))}
 
-                    <button onClick={handleSignOut}
+                    <button
+                      onClick={handleSignOut}
                       style={{
                         display: 'flex', alignItems: 'center', gap: 10,
                         width: '100%', padding: '10px 12px', borderRadius: 10,
@@ -320,11 +364,13 @@ export default function Navbar() {
                   </div>
                 )}
 
-                {menuOpen && <div style={{ position: 'fixed', inset: 0, zIndex: 99 }} onClick={() => setMenu(false)} />}
+                {menuOpen && (
+                  <div style={{ position: 'fixed', inset: 0, zIndex: 99 }} onClick={() => setMenu(false)} />
+                )}
               </div>
             </>
           ) : (
-            // ── Guest buttons ────────────────────────────────────
+            // ── Guest buttons ──────────────────────────────────
             <>
               <Link href="/auth/login"
                 style={{ padding: '8px 18px', borderRadius: 100, fontSize: 14, fontWeight: 500, color: '#444', textDecoration: 'none', transition: 'all .2s' }}
@@ -345,5 +391,4 @@ export default function Navbar() {
         </div>
       </div>
     </header>
-  )
-}
+  )}

@@ -1,4 +1,4 @@
-// FILE: src/app/(app)/profile/health/page.tsx
+// FILE: src/app/profile/health/page.tsx
 
 'use client'
 
