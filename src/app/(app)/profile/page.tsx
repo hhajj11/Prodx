@@ -27,7 +27,8 @@ const DEFAULT_PROFILE: UserHealthProfile = {
   diet_vegan: false, diet_vegetarian: false, diet_halal: false, diet_kosher: false, diet_keto: false,
   goal_weight_loss: false, goal_muscle: false, goal_heart_health: false,
   goal_diabetes_mgmt: false, goal_general: true,
-  health_notes: null, health_completed: false,
+  health_notes: null, health_completed: false, health_none: false,
+  allergy_none: false, diet_none: false, goal_none: false,
   full_name: null, interests: null,
 }
 
