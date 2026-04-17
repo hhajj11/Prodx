@@ -1,5 +1,5 @@
 // FILE: src/app/products/[id]/page.tsx
-// v2 — Server component: data fetching + scoring only, renders client shell
+// v3 — barcode fallback: if [id] is not a UUID, try looking up by barcode
 import { notFound } from 'next/navigation'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
 import { calculateTrustScore } from '@/lib/scoring/trust-score'
@@ -60,19 +60,53 @@ async function recordScan(supabase: any, userId: string, productId: string, barc
   try { await supabase.from('scan_history').insert({ user_id: userId, product_id: productId, barcode, scanned_at: new Date().toISOString(), scan_method: 'page_view', trust_score: trustScore, counterfeit_risk: counterfeitRisk }) } catch {}
 }
 
+/** True if the string looks like a Supabase UUID. */
+function isUUID(s: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)
+}
+
+/** True if the string looks like a barcode (8–13 digits). */
+function isBarcode(s: string): boolean {
+  return /^\d{8,13}$/.test(s)
+}
+
 export default async function ProductPage({ params }: PageProps) {
   const { id } = await params
   const supabase = await createServerSupabaseClient()
   const { data: { user } } = await supabase.auth.getUser()
 
-  const { data: product, error } = await supabase.from('products').select('*').eq('id', id).single()
-  if (error || !product) notFound()
+  // ── Resolve product: UUID first, then barcode fallback ──────────────────────
+  let product: any = null
+  let resolvedId = id // the UUID we'll use for downstream queries
+
+  if (isUUID(id)) {
+    // Normal path: navigate with a real UUID
+    console.log(`[ProductPage] id=${id} looks like UUID, doing direct lookup`)
+    const { data, error } = await supabase.from('products').select('*').eq('id', id).single()
+    if (!error && data) product = data
+  }
+
+  if (!product && isBarcode(id)) {
+    // Fallback path: id is a raw barcode (e.g. scan error path or old link)
+    console.log(`[ProductPage] id=${id} looks like barcode, trying barcode lookup`)
+    const { data, error } = await supabase.from('products').select('*').eq('barcode', id).single()
+    if (!error && data) {
+      product = data
+      resolvedId = data.id
+      console.log(`[ProductPage] barcode=${id} resolved to product id=${resolvedId}`)
+    }
+  }
+
+  if (!product) {
+    console.warn(`[ProductPage] product not found for id=${id}`)
+    notFound()
+  }
 
   const needsImg = !product.image_url || (product.image_url as string).trim() === ''
   let offData: OFFData = { image: null, nutrition: null, additives: [] }
   if (product.barcode && (needsImg || !(product as any).nutrition_facts)) {
     offData = await fetchOFFData(product.barcode)
-    if (offData.image && needsImg) void (async () => { try { await supabase.from('products').update({ image_url: offData.image }).eq('id', id) } catch {} })()
+    if (offData.image && needsImg) void (async () => { try { await supabase.from('products').update({ image_url: offData.image }).eq('id', resolvedId) } catch {} })()
   }
 
   const imageUrl = needsImg ? offData.image : product.image_url
@@ -141,13 +175,14 @@ export default async function ProductPage({ params }: PageProps) {
     userHealthProfile as any,
   )
 
-  const { data: altData } = await supabase.from('product_alternatives').select(`id,reason,score_improvement,alternative_product:alternative_product_id(id,name,brand,image_url,barcode)`).eq('product_id', id).limit(6)
+  // Use resolvedId (UUID) for all DB relations queries
+  const { data: altData } = await supabase.from('product_alternatives').select(`id,reason,score_improvement,alternative_product:alternative_product_id(id,name,brand,image_url,barcode)`).eq('product_id', resolvedId).limit(6)
   const alternatives = (altData || []).map((a: any) => ({ id: a.id, reason: a.reason, score_improvement: a.score_improvement, alternative_product: Array.isArray(a.alternative_product) ? a.alternative_product[0] : a.alternative_product }))
 
   let isFav = false
-  if (user) { const { data: fav } = await supabase.from('favourites').select('id').eq('user_id', user.id).eq('product_id', id).single(); isFav = !!fav }
+  if (user) { const { data: fav } = await supabase.from('favourites').select('id').eq('user_id', user.id).eq('product_id', resolvedId).single(); isFav = !!fav }
 
-  const { data: dbWp } = await supabase.from('supply_chain_nodes').select('*').eq('product_id', id).order('step', { ascending: true })
+  const { data: dbWp } = await supabase.from('supply_chain_nodes').select('*').eq('product_id', resolvedId).order('step', { ascending: true })
   const supplyChain = buildSupplyChainRoute({ origin_country: product.origin_country, manufacturing_country: product.manufacturing_country, user_country: userCountry, dbWaypoints: dbWp || [] })
 
   const aiPayload: AIInsightsPayload = {
@@ -159,7 +194,7 @@ export default async function ProductPage({ params }: PageProps) {
     user_profile: userHealthProfile,
   }
 
-  if (user) void recordScan(supabase, user.id, id, product.barcode, trust.total, cfeit.risk)
+  if (user) void recordScan(supabase, user.id, resolvedId, product.barcode, trust.total, cfeit.risk)
 
   // Compute personal verdict (rule-based, NOT AI)
   const personalVerdict: Verdict = suit.some(s => s.relevantToUser && s.status === 'avoid') ? 'avoid'
@@ -182,7 +217,7 @@ export default async function ProductPage({ params }: PageProps) {
 
   // Serializable props for client
   const clientProps = {
-    productId: id,
+    productId: resolvedId,  // always a UUID, even if [id] param was a barcode
     product: {
       name: product.name, brand: product.brand, category: product.category,
       barcode: product.barcode, image_url: imageUrl,
@@ -240,7 +275,17 @@ export default async function ProductPage({ params }: PageProps) {
 export async function generateMetadata({ params }: PageProps) {
   const { id } = await params
   const supabase = await createServerSupabaseClient()
-  const { data: product } = await supabase.from('products').select('name,brand').eq('id', id).single()
+
+  // Also support barcode in metadata lookup
+  let product: any = null
+  if (isUUID(id)) {
+    const { data } = await supabase.from('products').select('name,brand').eq('id', id).single()
+    product = data
+  } else if (isBarcode(id)) {
+    const { data } = await supabase.from('products').select('name,brand').eq('barcode', id).single()
+    product = data
+  }
+
   return {
     title: product ? `${product.name}${product.brand ? ` by ${product.brand}` : ''} | ProdX` : 'Product | ProdX',
     description: 'Personalised product intelligence — health analysis, trust score, ingredient breakdown & AI insights.',
