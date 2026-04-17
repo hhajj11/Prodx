@@ -1,6 +1,6 @@
 // FILE: src/server/scoring/trust-score.ts
 
-interface ProductData {
+export interface ProductData {
   origin_country: string | null
   manufacturing_country: string | null
   brand: string | null

@@ -344,6 +344,35 @@ export interface Database {
           score_improvement?: number
         }
       }
+      product_environmental: {
+        Row: {
+          id: string
+          product_id: string
+          estimated_co2: number | null
+          transport_distance_km: number | null
+          impact_score: number | null
+          methodology: string | null
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          product_id: string
+          estimated_co2?: number | null
+          transport_distance_km?: number | null
+          impact_score?: number | null
+          methodology?: string | null
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          estimated_co2?: number | null
+          transport_distance_km?: number | null
+          impact_score?: number | null
+          methodology?: string | null
+          updated_at?: string
+        }
+      }
     }
   }
 }
