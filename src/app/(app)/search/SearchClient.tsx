@@ -52,6 +52,11 @@ const STATS = [
   { value: 'LIVE',  label: 'Data',      color: '#7C3AED', pulse: true },
 ]
 
+/** True if the string looks like a Supabase UUID. */
+function isUUID(s: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)
+}
+
 export default function SearchClient() {
   const router       = useRouter()
   const searchParams = useSearchParams()
@@ -69,6 +74,8 @@ export default function SearchClient() {
   const [likedItems,     setLikedItems]     = useState<Set<string>>(new Set())
   const [user,           setUser]           = useState<User | null>(null)
   const [authChecked,    setAuthChecked]    = useState(false)
+  // Track which product ids are currently being resolved (upsert in flight)
+  const [navigating,     setNavigating]     = useState<Set<string>>(new Set())
 
   const debouncedQuery = useDebounce(query, 280)
 
@@ -132,9 +139,69 @@ export default function SearchClient() {
   const clearSearch  = () => { setQuery(''); setResults([]); setHasSearched(false); setError(''); inputRef.current?.focus() }
   const quickSearch  = (label: string) => { setQuery(label); performSearch(label) }
 
-  const handleProductNavigation = useCallback((id: string) => {
+  /**
+   * Navigate to a product detail page.
+   *
+   * Search results from /api/search may return rows where `id` is already a
+   * real Supabase UUID (products stored in DB), OR they may return an `id`
+   * that is actually a barcode / external id for products that exist only in
+   * Open Food Facts and haven't been saved yet.
+   *
+   * Strategy:
+   *  - If `id` looks like a UUID → navigate directly (fast path).
+   *  - If `id` looks like a barcode → call upsert-by-barcode first to get a
+   *    real UUID, then navigate (safe path).
+   *  - If `result.barcode` is available and `id` is not a UUID, use barcode.
+   */
+  const handleProductNavigation = useCallback(async (result: SearchResult) => {
     if (!authChecked) return
-    router.push(user ? buildProductPath(id) : buildLoginPath(buildProductPath(id)))
+    if (!user) {
+      // Not logged in — redirect to login preserving intended destination.
+      // Use barcode as fallback identifier for the login redirect; after login
+      // the user will land on /products/[id] which now handles barcodes too.
+      const dest = isUUID(result.id)
+        ? buildProductPath(result.id)
+        : buildProductPath(result.barcode ?? result.id)
+      router.push(buildLoginPath(dest))
+      return
+    }
+
+    // ── Fast path: already a UUID ───────────────────────────────────
+    if (isUUID(result.id)) {
+      router.push(buildProductPath(result.id))
+      return
+    }
+
+    // ── Safe path: need to upsert by barcode first ──────────────────
+    const barcode = result.barcode ?? result.id
+    console.log(`[SearchClient] id=${result.id} is not a UUID, resolving via barcode=${barcode}`)
+
+    setNavigating(prev => new Set(prev).add(result.id))
+
+    try {
+      const res = await fetch('/api/products/upsert-by-barcode', {
+        method:  'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body:    JSON.stringify({ barcode }),
+      })
+
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}))
+        console.error('[SearchClient] upsert-by-barcode failed:', body?.error)
+        // Attempt to navigate anyway using barcode — the intelligence route
+        // now has a barcode fallback so it may still work.
+        router.push(buildProductPath(barcode))
+        return
+      }
+
+      const { id: resolvedId } = await res.json()
+      router.push(buildProductPath(resolvedId ?? barcode))
+    } catch (err) {
+      console.error('[SearchClient] upsert-by-barcode error:', err)
+      router.push(buildProductPath(barcode))
+    } finally {
+      setNavigating(prev => { const n = new Set(prev); n.delete(result.id); return n })
+    }
   }, [router, user, authChecked])
 
   const handleLike = useCallback(async (e: React.MouseEvent, productId: string) => {
@@ -280,6 +347,7 @@ export default function SearchClient() {
           border-color:rgba(0,0,0,.1);
         }
         .product-card.card-disabled { opacity:.65; cursor:not-allowed; }
+        .product-card.card-navigating { opacity:.75; cursor:wait; }
 
         /* Image zone — tall, full-width */
         .card-img-zone {
@@ -296,162 +364,157 @@ export default function SearchClient() {
           width:100%; height:100%; object-fit:contain; padding:20px;
           transition:transform .4s cubic-bezier(.34,1.2,.64,1);
         }
-        .product-card:hover .card-img-zone img { transform:scale(1.08) translateY(-4px); }
-        .card-no-img { display:flex; flex-direction:column; align-items:center; gap:10px; color:#D4CFC8; }
+        .product-card:hover .card-img-zone img { transform:scale(1.07); }
+        .card-no-img { display:flex; flex-direction:column; align-items:center; gap:8px; color:rgba(0,0,0,.18); }
 
-        /* Frosted score pill — top left */
+        /* Score pill */
         .score-pill {
-          position:absolute; top:13px; left:13px; z-index:3;
-          display:flex; align-items:center; gap:6px;
-          padding:5px 11px; border-radius:100px;
-          background:rgba(255,255,255,.88); backdrop-filter:blur(12px);
-          border:1px solid rgba(0,0,0,.08);
-          font-size:12px; font-weight:800; color:inherit;
-          transition:all .2s;
+          position:absolute; top:12px; left:12px; z-index:2;
+          display:inline-flex; align-items:center; gap:5px;
+          padding:5px 10px; border-radius:100px;
+          font-size:11px; font-weight:800;
+          backdrop-filter:blur(8px); box-shadow:0 2px 8px rgba(0,0,0,.12);
         }
-        .score-dot { width:7px; height:7px; border-radius:50%; flex-shrink:0; }
+        .score-dot { width:6px; height:6px; border-radius:50%; flex-shrink:0; }
 
-        /* Like — top right */
+        /* Like btn */
         .like-btn {
-          position:absolute; top:13px; right:13px; z-index:3;
-          width:34px; height:34px; border-radius:50%;
-          background:rgba(255,255,255,.88); backdrop-filter:blur(12px);
-          border:1px solid rgba(0,0,0,.08);
-          display:flex; align-items:center; justify-content:center;
-          cursor:pointer; transition:all .2s;
-          box-shadow:0 2px 8px rgba(0,0,0,.07);
+          position:absolute; top:12px; right:12px; z-index:2;
+          width:32px; height:32px; border-radius:50%;
+          background:rgba(255,255,255,.9); backdrop-filter:blur(8px);
+          border:none; cursor:pointer; display:flex; align-items:center; justify-content:center;
+          box-shadow:0 2px 8px rgba(0,0,0,.1); transition:all .2s;
         }
-        .like-btn:hover { transform:scale(1.15); background:white; }
-        .like-btn.liked { background:rgba(229,53,53,.08); border-color:rgba(229,53,53,.22); }
-        .like-btn:disabled { opacity:.38; cursor:default; }
+        .like-btn:hover { transform:scale(1.15); }
+        .like-btn.liked { background:rgba(229,53,53,.08); }
+        .like-btn:disabled { cursor:not-allowed; opacity:.5; }
 
-        /* Category tag — bottom left */
+        /* Category tag */
         .cat-tag {
-          position:absolute; bottom:13px; left:13px; z-index:3;
+          position:absolute; bottom:12px; left:12px; z-index:2;
           padding:4px 10px; border-radius:100px;
-          background:rgba(13,13,13,.52); backdrop-filter:blur(10px);
-          font-size:10px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; color:white;
+          background:rgba(255,255,255,.88); backdrop-filter:blur(8px);
+          font-size:10px; font-weight:700; color:#555; letter-spacing:.05em;
         }
 
-        /* Subtle top accent bar (colored by score) */
-        .card-accent-bar { height:3px; width:100%; flex-shrink:0; transition:opacity .2s; }
-
-        /* Body */
-        .card-body { padding:16px 20px 0; flex:1; display:flex; flex-direction:column; gap:10px; }
-        .card-brand { font-size:10px; font-weight:800; color:#C17B2F; letter-spacing:.08em; text-transform:uppercase; }
-        .card-name  { font-size:17px; font-weight:800; color:#0D0D0D; line-height:1.2; letter-spacing:-.4px; }
-
-        /* Meta row */
-        .card-meta { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-        .card-origin { display:flex; align-items:center; gap:4px; font-size:11px; color:#888; font-weight:500; }
-        .card-barcode { font-size:10px; color:#ccc; font-family:monospace; margin-left:auto; }
+        /* Card body */
+        .card-body { padding:16px 20px 14px; flex:1; display:flex; flex-direction:column; gap:6px; }
+        .card-brand { font-size:10px; font-weight:700; color:#C17B2F; letter-spacing:.08em; text-transform:uppercase; }
+        .card-name { font-size:15px; font-weight:800; color:#0D0D0D; line-height:1.3; }
+        .card-meta { display:flex; align-items:center; justify-content:space-between; }
+        .card-origin { display:flex; align-items:center; gap:4px; font-size:11px; color:#999; font-weight:500; }
+        .card-barcode { font-size:10px; color:#ccc; font-weight:500; font-variant-numeric:tabular-nums; }
 
         /* Score bar */
-        .score-bar-wrap { display:flex; flex-direction:column; gap:5px; }
-        .score-bar-header { display:flex; justify-content:space-between; align-items:center; }
-        .score-bar-track { height:5px; background:rgba(0,0,0,.07); border-radius:3px; overflow:hidden; }
-        .score-bar-fill { height:100%; border-radius:3px; transition:width .8s cubic-bezier(.4,0,.2,1); }
+        .score-bar-wrap { margin-top:4px; }
+        .score-bar-header { display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; }
+        .score-bar-track { height:4px; border-radius:4px; background:rgba(0,0,0,.06); overflow:hidden; }
+        .score-bar-fill { height:100%; border-radius:4px; transition:width .6s cubic-bezier(.34,1.2,.64,1); }
 
-        /* Indicators row */
-        .card-indicators { display:flex; gap:6px; flex-wrap:wrap; }
-        .indicator-chip {
-          display:inline-flex; align-items:center; gap:4px;
-          padding:4px 9px; border-radius:100px;
-          font-size:10px; font-weight:700; letter-spacing:.03em;
-        }
+        /* Indicator chips */
+        .card-indicators { display:flex; gap:6px; flex-wrap:wrap; margin-top:4px; }
+        .indicator-chip { padding:3px 9px; border-radius:100px; font-size:10px; font-weight:700; }
 
-        /* Divider */
-        .card-hr { height:1px; background:rgba(0,0,0,.06); margin:4px 0 0; }
+        /* Card HR */
+        .card-hr { height:1px; background:rgba(0,0,0,.06); margin:0 20px; }
 
-        /* Footer */
-        .card-footer { display:flex; align-items:center; gap:10px; padding:14px 20px; }
+        /* Card footer */
+        .card-footer { display:flex; align-items:center; justify-content:space-between; padding:12px 20px 16px; }
         .view-btn {
-          flex:1; display:flex; align-items:center; justify-content:center; gap:7px;
-          padding:11px 14px; border-radius:13px;
-          background:rgba(193,123,47,.08); border:1px solid rgba(193,123,47,.18);
-          font-size:12px; font-weight:800; color:#C17B2F;
-          transition:all .2s;
+          display:inline-flex; align-items:center; gap:5px;
+          font-size:13px; font-weight:700; color:#0D0D0D;
+          padding:8px 16px; border-radius:100px;
+          background:rgba(0,0,0,.04); transition:all .18s;
         }
-        .product-card:hover .view-btn { background:rgba(193,123,47,.15); border-color:rgba(193,123,47,.3); }
+        .product-card:hover .view-btn { background:#0D0D0D; color:white; }
         .fav-btn {
-          width:38px; height:38px; border-radius:11px; flex-shrink:0;
-          background:rgba(0,0,0,.04); border:1.5px solid rgba(0,0,0,.08);
-          display:flex; align-items:center; justify-content:center;
-          cursor:pointer; transition:all .15s; color:#aaa;
+          width:34px; height:34px; border-radius:10px;
+          background:rgba(0,0,0,.04); border:none; cursor:pointer;
+          display:flex; align-items:center; justify-content:center; color:#aaa;
+          transition:all .18s;
         }
-        .fav-btn:hover { background:rgba(229,53,53,.08); border-color:rgba(229,53,53,.18); color:#E53535; }
-        .fav-btn.liked { background:rgba(229,53,53,.08); border-color:rgba(229,53,53,.18); color:#E53535; }
-        .fav-btn:disabled { opacity:.35; cursor:default; }
+        .fav-btn:hover { background:rgba(229,53,53,.08); color:#E53535; }
+        .fav-btn.liked { background:rgba(229,53,53,.08); color:#E53535; }
+        .fav-btn:disabled { cursor:not-allowed; opacity:.5; }
 
-        /* ── Skeleton ── */
-        @keyframes shimmer { from{transform:translateX(-100%)} to{transform:translateX(100%)} }
-        .sk { background:rgba(0,0,0,.06); border-radius:8px; overflow:hidden; position:relative; }
-        .sk::after { content:''; position:absolute; inset:0; background:linear-gradient(90deg,transparent,rgba(255,255,255,.65),transparent); animation:shimmer 1.6s infinite; }
+        /* Accent bar */
+        .card-accent-bar { height:3px; width:100%; flex-shrink:0; }
 
-        /* ── Empty ── */
-        @keyframes floatUp { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-10px)} }
-        .empty-state { text-align:center; padding:80px 0; }
-        .empty-icon { width:100px; height:100px; border-radius:30px; background:rgba(0,0,0,.04); margin:0 auto 24px; display:flex; align-items:center; justify-content:center; animation:floatUp 3s ease-in-out infinite; }
-        .empty-code  { font-size:72px; font-weight:900; color:rgba(0,0,0,.06); letter-spacing:-4px; margin-bottom:16px; line-height:1; }
-        .empty-title { font-size:24px; font-weight:900; color:#0D0D0D; letter-spacing:-.5px; margin-bottom:10px; }
-        .empty-desc  { font-size:15px; color:#888; line-height:1.65; max-width:360px; margin:0 auto 32px; }
+        /* Skeleton */
+        @keyframes shimmer { from{background-position:-400px 0} to{background-position:400px 0} }
+        .sk {
+          background:linear-gradient(90deg,#F0EDE8 25%,#E8E4DC 50%,#F0EDE8 75%);
+          background-size:800px 100%; animation:shimmer 1.4s infinite;
+          border-radius:6px;
+        }
+
+        /* Error bar */
+        .err-bar { display:flex; align-items:center; gap:8px; padding:14px 20px; border-radius:16px; background:rgba(196,59,59,.06); border:1px solid rgba(196,59,59,.15); color:#C43B3B; font-size:13px; font-weight:600; margin-bottom:24px; }
+
+        /* Empty state */
+        .empty-state { text-align:center; padding:80px 20px; }
+        .empty-icon { width:80px; height:80px; border-radius:24px; background:rgba(0,0,0,.04); display:flex; align-items:center; justify-content:center; margin:0 auto 20px; }
+        .empty-code { font-size:72px; font-weight:900; letter-spacing:-4px; color:rgba(0,0,0,.06); line-height:1; margin-bottom:8px; }
+        .empty-title { font-size:22px; font-weight:900; color:#0D0D0D; margin-bottom:10px; }
+        .empty-desc { font-size:15px; color:#999; line-height:1.6; max-width:380px; margin:0 auto 28px; }
         .empty-actions { display:flex; gap:12px; justify-content:center; flex-wrap:wrap; }
-        .btn-primary { display:inline-flex; align-items:center; gap:8px; padding:12px 26px; border-radius:100px; background:#0D0D0D; color:white; font-weight:700; font-size:14px; text-decoration:none; transition:all .22s; }
-        .btn-primary:hover { transform:translateY(-2px); box-shadow:0 10px 28px rgba(0,0,0,.2); }
-        .btn-outline { display:inline-flex; align-items:center; gap:8px; padding:12px 26px; border-radius:100px; border:1.5px solid rgba(0,0,0,.15); background:transparent; color:#555; font-weight:600; font-size:14px; cursor:pointer; font-family:inherit; transition:all .18s; }
-        .btn-outline:hover { border-color:#0D0D0D; color:#0D0D0D; }
+        .btn-primary { display:inline-flex; align-items:center; gap:8px; padding:12px 24px; border-radius:100px; background:#0D0D0D; color:white; font-size:14px; font-weight:700; text-decoration:none; transition:all .2s; }
+        .btn-primary:hover { background:#1a1a1a; transform:translateY(-1px); }
+        .btn-outline { display:inline-flex; align-items:center; gap:8px; padding:12px 24px; border-radius:100px; background:white; border:1.5px solid rgba(0,0,0,.12); color:#555; font-size:14px; font-weight:700; cursor:pointer; font-family:inherit; transition:all .2s; }
+        .btn-outline:hover { border-color:rgba(0,0,0,.25); color:#0D0D0D; }
 
-        /* ── Error ── */
-        .err-bar { display:flex; align-items:center; gap:10px; margin:14px 0; padding:14px 18px; border-radius:14px; background:rgba(220,50,50,.05); border:1px solid rgba(220,50,50,.15); font-size:13px; color:#B83232; }
+        /* Footer bar */
+        .footer-bar { display:flex; align-items:center; justify-content:space-between; margin-top:48px; padding:20px 28px; background:white; border-radius:20px; border:1px solid rgba(0,0,0,.07); }
+        .footer-text { font-size:14px; color:#888; font-weight:500; }
+        .scan-link-btn { display:inline-flex; align-items:center; gap:7px; padding:10px 20px; border-radius:100px; background:#0D0D0D; color:white; font-size:13px; font-weight:700; text-decoration:none; transition:all .2s; }
+        .scan-link-btn:hover { background:#1a1a1a; }
 
-        /* ── Footer bar ── */
-        .footer-bar { display:flex; align-items:center; justify-content:space-between; padding:24px 0; margin-top:24px; border-top:1px solid rgba(0,0,0,.07); }
-        .footer-text { font-size:13px; color:#aaa; }
-        .scan-link-btn { display:inline-flex; align-items:center; gap:7px; padding:10px 20px; border-radius:100px; border:1.5px solid rgba(0,0,0,.12); background:white; color:#555; font-size:13px; font-weight:700; text-decoration:none; transition:all .18s; }
-        .scan-link-btn:hover { border-color:#0D0D0D; color:#0D0D0D; }
+        /* Animations */
+        @keyframes fu1 { from{opacity:0;transform:translateY(-12px)} to{opacity:1;transform:none} }
+        @keyframes fu2 { from{opacity:0;transform:translateY(-8px)}  to{opacity:1;transform:none} }
+        @keyframes fu3 { from{opacity:0;transform:translateY(10px)}  to{opacity:1;transform:none} }
+        @keyframes fu4 { from{opacity:0}                             to{opacity:1} }
+        .fu1{animation:fu1 .5s .05s both} .fu2{animation:fu2 .5s .1s both}
+        .fu3{animation:fu3 .5s .15s both} .fu4{animation:fu4 .5s .2s both}
 
-        @keyframes spin { from{transform:rotate(0)} to{transform:rotate(360deg)} }
-        .spin { animation:spin .7s linear infinite; }
-        @keyframes fadeUp { from{opacity:0;transform:translateY(20px)} to{opacity:1;transform:none} }
-        .fu1 { animation:fadeUp .5s cubic-bezier(.22,1,.36,1) .05s both; }
-        .fu2 { animation:fadeUp .5s cubic-bezier(.22,1,.36,1) .15s both; }
-        .fu3 { animation:fadeUp .5s cubic-bezier(.22,1,.36,1) .25s both; }
-        .fu4 { animation:fadeUp .5s cubic-bezier(.22,1,.36,1) .35s both; }
+        /* Spin for loader */
+        @keyframes spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}
+        .spin{animation:spin .7s linear infinite}
 
-        @media (max-width:1024px) { .results-grid { grid-template-columns:repeat(2,1fr); } .pre-grid { grid-template-columns:1fr; } }
-        @media (max-width:700px)  {
-          .results-grid { grid-template-columns:1fr; }
-          .hero-top { grid-template-columns:1fr; }
-          .stats-row { flex-direction:column; }
-          .stat-item { border-right:none; border-bottom:1px solid rgba(0,0,0,.07); }
-          .stat-item:last-child { border-bottom:none; }
-          .s-input { padding:22px 130px 22px 60px; }
-          .footer-bar { flex-direction:column; align-items:flex-start; gap:14px; }
+        @media(max-width:900px){
+          .results-grid{grid-template-columns:repeat(2,1fr)}
+          .pre-grid{grid-template-columns:1fr}
+          .hero-top{grid-template-columns:1fr}
+          .stats-row{flex-wrap:wrap}
+          .stat-item{flex:1 0 50%;border-bottom:1px solid rgba(0,0,0,.07)}
+        }
+        @media(max-width:560px){
+          .results-grid{grid-template-columns:1fr}
+          .s-input{padding:18px 160px 18px 50px;font-size:15px}
         }
       `}</style>
 
-      <div className="page-bg" style={{ paddingTop: 66 }}>
+      <div className="page-bg">
         <Navbar />
 
         {/* ── Hero strip ── */}
-        <div className="hero-strip">
+        <div className="hero-strip fu1">
           <div className="hero-inner">
-            <div className="hero-top fu1">
+            <div className="hero-top">
               <div>
-                <div className="eyebrow"><Search size={11} /> Product Intelligence Search</div>
-                <h1 className="page-title">Find any<br /><em>product</em> instantly.</h1>
-                <p className="page-sub">Search by name, brand, or barcode. Get full safety scores, origin data, and counterfeit checks instantly.</p>
+                <div className="eyebrow"><Search size={10} /> Product Intelligence</div>
+                <h1 className="page-title">Search <em>anything.</em><br />Know everything.</h1>
+                <p className="page-sub">Search by name, brand, or barcode. Instant trust scores, origin data, and safety analysis.</p>
               </div>
-              <div style={{ display:'flex', gap:10, alignSelf:'flex-start', paddingTop:8 }}>
-                <Link href="/scan" style={{ display:'inline-flex', alignItems:'center', gap:7, padding:'10px 18px', borderRadius:'100px', background:'rgba(0,0,0,.06)', color:'#444', fontSize:13, fontWeight:700, textDecoration:'none' }}>
-                  <Scan size={14} /> Scan Instead
-                </Link>
-              </div>
+              <Link href="/scan" style={{ display:'flex', alignItems:'center', gap:10, padding:'14px 24px', borderRadius:16, background:'#0D0D0D', color:'white', textDecoration:'none', fontSize:14, fontWeight:700, whiteSpace:'nowrap', alignSelf:'flex-start' }}>
+                <Scan size={16} /> Scan Barcode <ArrowRight size={14} />
+              </Link>
             </div>
 
+            {/* Stats row */}
             <div className="stats-row fu2">
               {STATS.map(s => (
-                <div key={s.label} className="stat-item" style={{ ['--accent' as any]: s.color }}>
+                <div key={s.label} className="stat-item" style={{ '--accent': s.color } as React.CSSProperties}>
                   <div className="stat-v">
                     {s.value}
                     {(s as any).pulse && <span className="live-dot" />}
@@ -594,9 +657,12 @@ export default function SearchClient() {
                 <div className="results-grid">
                   {filteredResults.map((r, i) => (
                     <ProductCard key={r.id} result={r} index={i}
-                      liked={likedItems.has(r.id)} user={user} authChecked={authChecked}
+                      liked={likedItems.has(r.id)}
+                      user={user}
+                      authChecked={authChecked}
+                      isNavigating={navigating.has(r.id)}
                       onLike={e => handleLike(e, r.id)}
-                      onViewDetails={() => handleProductNavigation(r.id)}
+                      onViewDetails={() => handleProductNavigation(r)}
                     />
                   ))}
                 </div>
@@ -627,9 +693,9 @@ export default function SearchClient() {
 /* ════════════════════════════════════════
    ADVANCED PRODUCT CARD
 ════════════════════════════════════════ */
-function ProductCard({ result, index, liked, user, authChecked, onLike, onViewDetails }: {
+function ProductCard({ result, index, liked, user, authChecked, isNavigating, onLike, onViewDetails }: {
   result: SearchResult; index: number; liked: boolean
-  user: User | null; authChecked: boolean
+  user: User | null; authChecked: boolean; isNavigating: boolean
   onLike: (e: React.MouseEvent) => void; onViewDetails: () => void
 }) {
   const score    = result.confidence_score
@@ -645,12 +711,6 @@ function ProductCard({ result, index, liked, user, authChecked, onLike, onViewDe
     : score >= 50 ? 'Caution'
     : 'At Risk'
 
-  const scoreBg = !hasScore ? 'rgba(0,0,0,.04)'
-    : score >= 75 ? 'rgba(26,107,60,.07)'
-    : score >= 50 ? 'rgba(193,123,47,.07)'
-    : 'rgba(196,59,59,.07)'
-
-  // Derive indicators from category / name
   const name = result.name?.toLowerCase() ?? ''
   const cat  = result.category?.toLowerCase() ?? ''
   const isFood    = cat.includes('food') || cat.includes('bever') || cat.includes('snack')
@@ -658,15 +718,17 @@ function ProductCard({ result, index, liked, user, authChecked, onLike, onViewDe
   const isOrganic = name.includes('organic') || name.includes('bio') || name.includes('natural')
   const isHalal   = name.includes('halal')
 
-  const href = authChecked
-    ? (user ? buildProductPath(result.id) : buildLoginPath(buildProductPath(result.id)))
-    : '#'
+  const isDisabled = !authChecked || isNavigating
 
   return (
-    <Link href={href} className={`product-card${!authChecked?' card-disabled':''}`}
+    <div
+      role="button"
+      tabIndex={isDisabled ? -1 : 0}
+      className={`product-card${!authChecked ? ' card-disabled' : ''}${isNavigating ? ' card-navigating' : ''}`}
       style={{ animationDelay:`${index * 0.055}s` }}
-      onClick={e => { e.preventDefault(); if (!authChecked) return; onViewDetails() }}>
-
+      onClick={() => { if (!isDisabled) onViewDetails() }}
+      onKeyDown={e => { if (!isDisabled && (e.key === 'Enter' || e.key === ' ')) onViewDetails() }}
+    >
       {/* Accent bar at very top */}
       <div className="card-accent-bar" style={{ background: hasScore ? `linear-gradient(90deg,${scoreColor},${scoreColor}88)` : 'rgba(0,0,0,.06)' }} />
 
@@ -679,8 +741,10 @@ function ProductCard({ result, index, liked, user, authChecked, onLike, onViewDe
 
         {/* Score pill — top left */}
         <div className="score-pill" style={{ color: scoreColor, background: `rgba(255,255,255,.9)` }}>
-          <div className="score-dot" style={{ background: scoreColor }} />
-          {hasScore ? `${score}/100` : 'Unscored'}
+          {isNavigating
+            ? <><Loader2 size={11} style={{ animation:'spin .7s linear infinite' }} /> Loading…</>
+            : <><div className="score-dot" style={{ background: scoreColor }} />{hasScore ? `${score}/100` : 'Unscored'}</>
+          }
         </div>
 
         {/* Like — top right */}
@@ -742,12 +806,14 @@ function ProductCard({ result, index, liked, user, authChecked, onLike, onViewDe
 
       {/* ── Footer ── */}
       <div className="card-footer">
-        <span className="view-btn">View Full Details <ChevronRight size={13} /></span>
+        <span className="view-btn">
+          {isNavigating ? <><Loader2 size={13} style={{ animation:'spin .7s linear infinite' }} /> Opening…</> : <>View Full Details <ChevronRight size={13} /></>}
+        </span>
         <button className={`fav-btn${liked?' liked':''}`} onClick={onLike} type="button"
           disabled={!authChecked} title={liked?'Remove from favourites':'Save'}>
           <Heart size={15} color={liked?'#E53535':undefined} fill={liked?'#E53535':'none'} />
         </button>
       </div>
-    </Link>
+    </div>
   )
 }

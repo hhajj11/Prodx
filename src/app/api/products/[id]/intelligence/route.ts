@@ -1,6 +1,7 @@
 // FILE: src/app/api/products/[id]/intelligence/route.ts
-// v2 — enriched with nutriscore_grade, ecoscore_grade, nova_group,
-//      countries_sold, transformation_country, environmental data.
+// v3 — adds barcode fallback:
+//      if no product matches `id` as a UUID, retry lookup by `barcode` column.
+//      This makes the route tolerant of callers that pass a barcode instead of a UUID.
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
@@ -31,18 +32,11 @@ function coalesceArray<T>(
   return incoming
 }
 
-/**
- * Safely extract a value from the OFF external_data blob stored in the DB.
- */
 function fromExternal<T>(externalData: unknown, key: string): T | null {
   if (!externalData || typeof externalData !== 'object') return null
   return (externalData as Record<string, unknown>)[key] as T ?? null
 }
 
-/**
- * Convert countries_tags (e.g. ["en:france", "en:spain"]) to English display names.
- * Replicates the logic from openfoodfacts.ts so it works on cached external_data.
- */
 function extractCountriesSoldFromTags(tags: unknown): string[] | null {
   if (!Array.isArray(tags) || tags.length === 0) return null
 
@@ -74,24 +68,26 @@ function extractCountriesSoldFromTags(tags: unknown): string[] | null {
     if (typeof raw !== 'string') continue
     const stripped = raw.replace(/^[a-z]{2}:/i, '').replace(/-/g, ' ').trim().toLowerCase()
 
-    // Two-letter code
     if (/^[a-z]{2}$/.test(stripped)) {
       const name = CODE_TO_NAME[stripped.toUpperCase()]
       if (name) { names.push(name); continue }
     }
-    // Country name → code → English
     const code = NAME_TO_CODE[stripped]
     if (code) {
       const name = CODE_TO_NAME[code]
       if (name) { names.push(name); continue }
     }
-    // Capitalise and use as-is
     const label = stripped.split(' ').map((w: string) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
     names.push(label)
   }
 
   const unique = [...new Set(names.filter(Boolean))]
   return unique.length ? unique : null
+}
+
+/** True if the string looks like a UUID (any version). */
+function looksLikeUUID(s: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)
 }
 
 export async function GET(
@@ -101,6 +97,8 @@ export async function GET(
   try {
     const { id } = await context.params
     const supabase = await createServerSupabaseClient()
+
+    console.log(`[intelligence] GET id=${id}`)
 
     // ── 1. Auth user (optional) ─────────────────────────────────────
     const { data: { user } } = await supabase.auth.getUser()
@@ -120,14 +118,36 @@ export async function GET(
       userProfile = profile ?? null
     }
 
-    // ── 3. Fetch product ────────────────────────────────────────────
-    const { data: productData, error: productError } = await supabase
-      .from('products')
-      .select('*')
-      .eq('id', id)
-      .single()
+    // ── 3. Fetch product — UUID first, then barcode fallback ────────
+    let productData: Record<string, unknown> | null = null
 
-    if (productError || !productData) {
+    if (looksLikeUUID(id)) {
+      // Primary path: look up by primary key
+      const { data, error } = await supabase
+        .from('products')
+        .select('*')
+        .eq('id', id)
+        .maybeSingle()
+
+      if (error) console.error('[intelligence] UUID lookup error:', error)
+      productData = data ?? null
+    }
+
+    if (!productData) {
+      // Fallback path: treat `id` as a barcode (handles old scan links and direct barcode navigation)
+      console.warn(`[intelligence] UUID lookup miss for id=${id}, trying barcode fallback`)
+      const { data, error } = await supabase
+        .from('products')
+        .select('*')
+        .eq('barcode', id)
+        .maybeSingle()
+
+      if (error) console.error('[intelligence] barcode fallback error:', error)
+      productData = data ?? null
+    }
+
+    if (!productData) {
+      console.warn(`[intelligence] product not found for id=${id}`)
       return NextResponse.json({ error: 'Product not found' }, { status: 404 })
     }
 
@@ -137,55 +157,55 @@ export async function GET(
     const shouldRefresh =
       Boolean(product.barcode) &&
       (product.external_source === 'openfoodfacts' ||
-        isStale(product.last_fetched_at) ||
+        isStale(product.last_fetched_at as string | null) ||
         !product.description ||
         !product.image_url ||
         !product.ingredients ||
-        product.ingredients?.length === 0)
+        (product.ingredients as unknown[])?.length === 0)
 
     let offProduct = null
 
     if (shouldRefresh) {
-      offProduct = await fetchFromOpenFoodFacts(product.barcode)
+      offProduct = await fetchFromOpenFoodFacts(product.barcode as string)
       if (offProduct) {
         const converted = convertToProduct(offProduct)
         const merged = {
           ...product,
-          name: coalesceText(product.name, converted.name),
-          brand: coalesceText(product.brand, converted.brand),
-          category: coalesceText(product.category, converted.category),
-          image_url: coalesceText(product.image_url, converted.image_url),
-          origin_country: coalesceText(product.origin_country, converted.origin_country),
-          origin_regions: coalesceArray(product.origin_regions, converted.origin_regions),
+          name: coalesceText(product.name as string, converted.name),
+          brand: coalesceText(product.brand as string, converted.brand),
+          category: coalesceText(product.category as string, converted.category),
+          image_url: coalesceText(product.image_url as string, converted.image_url),
+          origin_country: coalesceText(product.origin_country as string, converted.origin_country),
+          origin_regions: coalesceArray(product.origin_regions as unknown[], converted.origin_regions),
           manufacturing_country: coalesceText(
-            product.manufacturing_country,
+            product.manufacturing_country as string,
             converted.manufacturing_country
           ),
-          external_id: coalesceText(product.external_id, converted.external_id),
+          external_id: coalesceText(product.external_id as string, converted.external_id),
           external_source: product.external_source || converted.external_source,
           external_data: converted.external_data,
-          description: coalesceText(product.description, converted.description),
-          ingredients: coalesceArray(product.ingredients, converted.ingredients),
-          allergens: coalesceArray(product.allergens, converted.allergens),
-          certifications: coalesceArray(product.certifications, converted.certifications),
+          description: coalesceText(product.description as string, converted.description),
+          ingredients: coalesceArray(product.ingredients as unknown[], converted.ingredients),
+          allergens: coalesceArray(product.allergens as unknown[], converted.allergens),
+          certifications: coalesceArray(product.certifications as unknown[], converted.certifications),
           weight: product.weight ?? converted.weight,
-          weight_unit: coalesceText(product.weight_unit, converted.weight_unit),
+          weight_unit: coalesceText(product.weight_unit as string, converted.weight_unit),
           volume: product.volume ?? converted.volume,
-          volume_unit: coalesceText(product.volume_unit, converted.volume_unit),
+          volume_unit: coalesceText(product.volume_unit as string, converted.volume_unit),
           storage_instructions: coalesceText(
-            product.storage_instructions,
+            product.storage_instructions as string,
             converted.storage_instructions
           ),
           usage_instructions: coalesceText(
-            product.usage_instructions,
+            product.usage_instructions as string,
             converted.usage_instructions
           ),
-          warnings: coalesceText(product.warnings, converted.warnings),
+          warnings: coalesceText(product.warnings as string, converted.warnings),
           is_organic: product.is_organic ?? converted.is_organic,
           is_vegan: product.is_vegan ?? converted.is_vegan,
           is_halal: product.is_halal ?? converted.is_halal,
           is_kosher: product.is_kosher ?? converted.is_kosher,
-          external_url: coalesceText(product.external_url, converted.external_url),
+          external_url: coalesceText(product.external_url as string, converted.external_url),
           last_fetched_at: converted.last_fetched_at,
         }
         product = merged
@@ -207,12 +227,11 @@ export async function GET(
           is_organic: merged.is_organic, is_vegan: merged.is_vegan,
           is_halal: merged.is_halal, is_kosher: merged.is_kosher,
           external_url: merged.external_url, last_fetched_at: merged.last_fetched_at,
-        }).eq('id', id).then(() => {})
+        }).eq('id', product.id as string).then(() => {})
       }
     }
 
     // ── 5. Extract extra OFF fields ─────────────────────────────────
-    // Prefer live off response; fall back to cached external_data in DB
     const extData = product.external_data
 
     const nutriscore_grade =
@@ -236,7 +255,6 @@ export async function GET(
       fromExternal<unknown[]>(extData, 'countries_tags')
     )
 
-    // Transformation country: manufacturing_places or emb_codes
     const transformation_country: string | null =
       offProduct?.manufacturing_places ??
       fromExternal<string>(extData, 'manufacturing_places') ??
@@ -264,7 +282,7 @@ export async function GET(
     const { data: envRow } = await supabase
       .from('product_environmental')
       .select('estimated_co2, transport_distance_km, impact_score, methodology')
-      .eq('product_id', id)
+      .eq('product_id', product.id)
       .single()
 
     if (envRow) envData = envRow
@@ -287,36 +305,32 @@ export async function GET(
     const { data: alternatives } = await supabase
       .from('product_alternatives')
       .select('*, alternative_product:alternative_product_id(*)')
-      .eq('product_id', id)
+      .eq('product_id', product.id)
       .limit(3)
 
     // ── 10. Supply chain waypoints ──────────────────────────────────
     const { data: dbWaypoints } = await supabase
       .from('supply_chain_waypoints')
       .select('*')
-      .eq('product_id', id)
+      .eq('product_id', product.id)
       .order('step', { ascending: true })
 
     const supplyChainRoute = buildSupplyChainRoute({
-      origin_country: product.origin_country,
-      manufacturing_country: product.manufacturing_country,
+      origin_country: product.origin_country as string,
+      manufacturing_country: product.manufacturing_country as string,
       user_country: userCountry,
       dbWaypoints: dbWaypoints || [],
     })
 
     // ── 11. Compose enriched product object ─────────────────────────
-    // These fields are not in the DB schema but the client needs them.
     const enrichedProduct = {
       ...product,
-      // Scores from OFF
       nutriscore_grade: nutriscore_grade ?? null,
       nutriscore_score: nutriscore_score ?? null,
       ecoscore_grade: ecoscore_grade ?? null,
       nova_group: nova_group ?? null,
-      // Geography
       countries_sold: countries_sold ?? null,
       transformation_country: transformation_country ?? null,
-      // Environmental
       estimated_co2: envData?.estimated_co2 ?? null,
       transport_distance_km: envData?.transport_distance_km ?? null,
       environmental_impact_score: envData?.impact_score ?? null,
@@ -337,7 +351,7 @@ export async function GET(
       user_profile: userProfile,
     })
   } catch (error) {
-    console.error('Intelligence API error:', error)
+    console.error('[intelligence] unexpected error:', error)
     return NextResponse.json({ error: 'Failed to generate intelligence' }, { status: 500 })
   }
 }
