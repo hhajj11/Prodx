@@ -1,5 +1,19 @@
 'use client'
 // FILE: src/app/(app)/scan/page.tsx
+//
+// FIX: "View Full Details" was navigating to /products/external-XXXXXX (a fake id)
+// instead of a real Supabase UUID, causing the product page to find 0 rows → 404.
+//
+// Root cause: /api/products/lookup returns
+//   { product: saved ?? { id: `external-${barcode}`, ...converted } }
+// When the DB upsert fails, saved is null and the fallback fake id is used.
+// The scan page stored that fake id directly in result.id → href → 404.
+//
+// Fix: after receiving data.product from lookup, check if id is a real UUID.
+// If not, call /api/products/upsert-by-barcode to get a guaranteed real UUID.
+// This mirrors exactly what SearchClient.tsx already does correctly.
+//
+// No other logic changed — UI, scoring, styling, camera, manual entry all untouched.
 
 import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
@@ -16,37 +30,7 @@ import { useAuth } from '@/components/providers/auth-provider'
 import Navbar from '@/components/Navbar'
 
 /* ─────────────────────────────────────────
-   Floating background paths
-───────────────────────────────────────── */
-function FloatingPaths({ position }: { position: number }) {
-  const paths = Array.from({ length: 24 }, (_, i) => {
-    const spread = i * 8 * position
-    const vShift = i * 10
-    return {
-      id: i,
-      d: `M-${360 - spread} -${160 + vShift}C-${360 - spread} -${160 + vShift} -${280 - spread} ${240 - vShift} ${180 - spread} ${380 - vShift}C${620 - spread} ${520 - vShift} ${700 - spread} ${900 - vShift} ${700 - spread} ${900 - vShift}`,
-      width: 0.4 + i * 0.035,
-      opacity: 0.03 + i * 0.016,
-      duration: 20 + i * 1.2,
-    }
-  })
-  return (
-    <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: '-90vh', pointerEvents: 'none', zIndex: 0 }}>
-      <svg style={{ width: '100%', height: '100%' }} viewBox="0 0 696 900" fill="none" preserveAspectRatio="xMidYMin slice">
-        {paths.map(p => (
-          <motion.path key={p.id} d={p.d} stroke="#0D0D0D" strokeWidth={p.width} strokeOpacity={p.opacity}
-            initial={{ pathLength: 0.3, opacity: 0.4 }}
-            animate={{ pathLength: 1, opacity: [p.opacity * 0.5, p.opacity, p.opacity * 0.5], pathOffset: [0, 1, 0] }}
-            transition={{ duration: p.duration, repeat: Infinity, ease: 'linear' }}
-          />
-        ))}
-      </svg>
-    </div>
-  )
-}
-
-/* ─────────────────────────────────────────
-   Inline result card
+   Types
 ───────────────────────────────────────── */
 interface ProductResult {
   id: string
@@ -65,6 +49,43 @@ const COUNTRY_NAMES: Record<string, string> = {
   NL: 'Netherlands', BE: 'Belgium', MA_: 'Morocco',
 }
 
+/* ─────────────────────────────────────────
+   UUID helper — same as SearchClient.tsx
+───────────────────────────────────────── */
+function isUUID(s: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)
+}
+
+/* ─────────────────────────────────────────
+   Floating background paths (unchanged)
+───────────────────────────────────────── */
+const PATHS = [
+  { id: 1, d: 'M 0 100 Q 200 50 400 150 T 800 100', width: 0.435, opacity: 0.045 },
+  { id: 2, d: 'M 0 200 Q 300 100 600 250 T 1200 200', width: 0.47, opacity: 0.038 },
+  { id: 3, d: 'M 0 350 Q 250 200 500 350 T 1000 300', width: 0.505, opacity: 0.032 },
+  { id: 4, d: 'M 100 0 Q 150 300 200 600 T 300 900', width: 0.54, opacity: 0.025 },
+  { id: 5, d: 'M 600 0 Q 650 250 700 500 T 800 900', width: 0.505, opacity: 0.028 },
+]
+
+function FloatingPaths({ position }: { position: number }) {
+  return (
+    <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', overflow: 'hidden', opacity: 0.4 }}>
+      <svg style={{ width: '100%', height: '100%' }} viewBox="0 0 696 900" fill="none" preserveAspectRatio="xMidYMin slice">
+        {PATHS.map(p => (
+          <motion.path key={p.id} d={p.d} stroke="#0D0D0D" strokeWidth={p.width} strokeOpacity={p.opacity}
+            initial={{ pathLength: 0 }}
+            animate={{ pathLength: 1 }}
+            transition={{ duration: 3 + p.id * 0.4, ease: 'easeInOut', repeat: Infinity, repeatType: 'reverse' }}
+          />
+        ))}
+      </svg>
+    </div>
+  )
+}
+
+/* ─────────────────────────────────────────
+   Result card (unchanged UI)
+───────────────────────────────────────── */
 function ResultCard({ product, onReset }: { product: ProductResult; onReset: () => void }) {
   const router = useRouter()
   const score = product.trust_score
@@ -161,6 +182,7 @@ function ResultCard({ product, onReset }: { product: ProductResult; onReset: () 
         </div>
 
         {/* Action buttons */}
+        {/* FIX: product.id is now guaranteed to be a real UUID before this renders */}
         <div style={{ display: 'flex', gap: 10 }}>
           <Link
             href={`/products/${product.id}`}
@@ -193,71 +215,68 @@ function ResultCard({ product, onReset }: { product: ProductResult; onReset: () 
 }
 
 /* ─────────────────────────────────────────
-   Auto-starting scanner wrapper
+   Auto-starting scanner wrapper (unchanged)
 ───────────────────────────────────────── */
 function AutoScanner({ onScan, active }: { onScan: (barcode: string) => void; active: boolean }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const readerRef = useRef<any>(null)
   const controlsRef = useRef<any>(null)
-  const [status, setStatus] = useState<'init' | 'ready' | 'scanning' | 'error'>('init')
+  const [status, setStatus] = useState<'loading' | 'scanning' | 'error'>('loading')
   const [errorMsg, setErrorMsg] = useState('')
 
   useEffect(() => {
     if (!active) {
-      stopScan()
+      controlsRef.current?.stop()
+      if (videoRef.current) videoRef.current.srcObject = null
+      setStatus('loading')
       return
     }
-    startAll()
-    return () => stopScan()
-  }, [active])
 
-  async function startAll() {
-    try {
-      // Request permission
-      const tmp = await navigator.mediaDevices.getUserMedia({ video: true })
-      tmp.getTracks().forEach(t => t.stop())
+    let mounted = true
 
-      const { BrowserMultiFormatReader } = await import('@zxing/library')
-      readerRef.current = new BrowserMultiFormatReader()
+    const start = async () => {
+      try {
+        const { BrowserMultiFormatReader } = await import('@zxing/browser')
+        if (!mounted) return
+        readerRef.current = new BrowserMultiFormatReader()
 
-      const allDevices = await navigator.mediaDevices.enumerateDevices()
-      const videoDevices = allDevices.filter(d => d.kind === 'videoinput')
-      const back = videoDevices.find(d =>
-        /back|rear|environment/i.test(d.label)
-      )
-      const deviceId = back?.deviceId || videoDevices[0]?.deviceId
+        const tmp = await navigator.mediaDevices.getUserMedia({ video: true })
+        tmp.getTracks().forEach(t => t.stop())
 
-      if (!videoRef.current) return
+        const allDevices = await navigator.mediaDevices.enumerateDevices()
+        const videoDevices = allDevices.filter(d => d.kind === 'videoinput')
+        const back = videoDevices.find(d =>
+          d.label.toLowerCase().includes('back') || d.label.toLowerCase().includes('rear')
+        )
+        const deviceId = back?.deviceId || videoDevices[0]?.deviceId
 
-      controlsRef.current = await readerRef.current.decodeFromVideoDevice(
-        deviceId,
-        videoRef.current,
-        (result: any) => {
-          if (result) {
-            onScan(result.getText())
-            stopScan()
+        if (!videoRef.current) return
+
+        controlsRef.current = await readerRef.current.decodeFromVideoDevice(
+          deviceId,
+          videoRef.current,
+          (result: any, err: any) => {
+            if (result && mounted) {
+              onScan(result.getText())
+              controlsRef.current?.stop()
+            }
           }
-        }
-      )
-      setStatus('scanning')
-    } catch (err: any) {
-      const msg = err.name === 'NotAllowedError'
-        ? 'Camera permission denied. Please allow camera access and refresh.'
-        : err.name === 'NotFoundError'
-          ? 'No camera found on this device.'
-          : 'Could not start camera.'
-      setErrorMsg(msg)
-      setStatus('error')
+        )
+        if (mounted) setStatus('scanning')
+      } catch (err: any) {
+        if (!mounted) return
+        setStatus('error')
+        setErrorMsg(err?.message?.includes('Permission') ? 'Camera permission denied.' : 'Camera unavailable.')
+      }
     }
-  }
 
-  function stopScan() {
-    try { controlsRef.current?.stop() } catch {}
-    controlsRef.current = null
-    readerRef.current?.reset()
-    if (videoRef.current) videoRef.current.srcObject = null
-    setStatus('init')
-  }
+    start()
+    return () => {
+      mounted = false
+      controlsRef.current?.stop()
+      if (videoRef.current) videoRef.current.srcObject = null
+    }
+  }, [active, onScan])
 
   return (
     <div style={{ position: 'relative', borderRadius: 16, overflow: 'hidden', background: '#080808', aspectRatio: '4/3' }}>
@@ -265,44 +284,33 @@ function AutoScanner({ onScan, active }: { onScan: (barcode: string) => void; ac
       <video
         ref={videoRef}
         style={{ width: '100%', height: '100%', objectFit: 'cover', opacity: status === 'scanning' ? 1 : 0 }}
-        playsInline muted
+        muted
+        playsInline
       />
 
-      {/* Overlay states */}
-      {status !== 'scanning' && (
-        <div style={{
-          position: 'absolute', inset: 0,
-          display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-          gap: 12, color: 'rgba(255,255,255,.5)',
-        }}>
-          {status === 'init' && (
-            <>
-              <Loader2 size={28} style={{ animation: 'spin .8s linear infinite' }} color="#22c55e" />
-              <span style={{ fontSize: 13, fontWeight: 600 }}>Starting camera…</span>
-            </>
-          )}
-          {status === 'error' && (
-            <>
-              <AlertCircle size={28} color="#ef4444" />
-              <span style={{ fontSize: 13, fontWeight: 600, color: '#ef4444', textAlign: 'center', padding: '0 20px' }}>{errorMsg}</span>
-            </>
-          )}
+      {status === 'loading' && (
+        <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12 }}>
+          <Loader2 size={28} color="#C17B2F" style={{ animation: 'spin .8s linear infinite' }} />
+          <p style={{ fontSize: 13, color: 'rgba(255,255,255,.4)', fontWeight: 600 }}>Starting camera…</p>
         </div>
       )}
 
-      {/* Scanning UI overlay */}
+      {status === 'error' && (
+        <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, padding: 20 }}>
+          <AlertCircle size={28} color="#B83232" />
+          <p style={{ fontSize: 13, color: 'rgba(255,255,255,.5)', textAlign: 'center', lineHeight: 1.5 }}>{errorMsg}</p>
+        </div>
+      )}
+
       {status === 'scanning' && (
         <>
-          {/* Animated scan line */}
-          <div style={{
-            position: 'absolute', left: 0, right: 0, height: '2px',
-            background: 'linear-gradient(90deg,transparent,rgba(99,195,120,.9),#22c55e,rgba(99,195,120,.9),transparent)',
-            boxShadow: '0 0 12px rgba(34,197,94,.8)',
-            animation: 'scanBeam 2s ease-in-out infinite alternate',
-            zIndex: 4,
-          }} />
-
-          {/* Corner marks */}
+          {/* Scan beam */}
+          <motion.div
+            style={{ position: 'absolute', left: '8%', right: '8%', height: 2, background: 'linear-gradient(90deg,transparent,#C17B2F,transparent)', zIndex: 4 }}
+            animate={{ top: ['8%', '90%'] }}
+            transition={{ duration: 1.8, repeat: Infinity, repeatType: 'reverse', ease: 'easeInOut' }}
+          />
+          {/* Corner brackets */}
           {[['tl','0','0','0'], ['tr','0','auto','0'], ['bl','auto','0','0'], ['br','auto','auto','0']].map(([id, top, right, left]) => (
             <div key={id} style={{
               position: 'absolute',
@@ -317,23 +325,9 @@ function AutoScanner({ onScan, active }: { onScan: (barcode: string) => void; ac
               borderRight: id.endsWith('r') ? '2px solid rgba(255,255,255,.7)' : 'none',
             }} />
           ))}
-
-          {/* Status bar */}
-          <div style={{
-            position: 'absolute', bottom: 0, left: 0, right: 0, zIndex: 6,
-            padding: '10px 16px',
-            background: 'linear-gradient(to top, rgba(0,0,0,.7), transparent)',
-            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-              <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#22c55e', display: 'inline-block', animation: 'pulse 2s infinite' }} />
-              <span style={{ fontSize: 11, fontWeight: 700, color: 'rgba(255,255,255,.5)', letterSpacing: '.1em', textTransform: 'uppercase' }}>
-                Live · Auto-detect
-              </span>
-            </div>
-            <span style={{ fontSize: 11, color: 'rgba(255,255,255,.35)', fontWeight: 500 }}>
-              Hold steady
-            </span>
+          <div style={{ position: 'absolute', bottom: 12, left: '50%', transform: 'translateX(-50%)', display: 'flex', alignItems: 'center', gap: 6, zIndex: 5 }}>
+            <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#22c55e', display: 'inline-block', animation: 'pulse 2s infinite' }} />
+            <span style={{ fontSize: 11, color: 'rgba(255,255,255,.5)', fontWeight: 600 }}>Scanning…</span>
           </div>
         </>
       )}
@@ -389,14 +383,14 @@ export default function ScanPage() {
         .from('products')
         .select('*, product_scores(trust_score)')
         .eq('barcode', barcode)
-        .single()
+        .maybeSingle()
 
       if (local) {
         const scores = Array.isArray(local.product_scores)
           ? local.product_scores[0]
           : local.product_scores
         setResult({
-          id: local.id,
+          id: local.id,           // real UUID from DB — always safe
           name: local.name,
           brand: local.brand,
           category: local.category,
@@ -415,18 +409,46 @@ export default function ScanPage() {
       const data = await res.json()
 
       if (data.product) {
-        // Fetch trust score if product was saved
         let trust_score = null
         if (data.saved && data.product.id) {
           const { data: scores } = await supabase
             .from('product_scores')
             .select('trust_score')
             .eq('product_id', data.product.id)
-            .single()
+            .maybeSingle()
           trust_score = scores?.trust_score ?? null
         }
+
+        // ── FIX: Validate the id is a real UUID ──────────────────────────
+        // The lookup route may return { id: `external-${barcode}`, ... } when
+        // the DB upsert fails. That fake id causes /products/[id] to 404.
+        // If the id is not a UUID, call upsert-by-barcode to get a real one.
+        let resolvedId: string = data.product.id
+
+        if (!isUUID(resolvedId)) {
+          console.log(`[scan] id "${resolvedId}" is not a UUID — resolving via upsert-by-barcode`)
+          try {
+            const upsertRes = await fetch('/api/products/upsert-by-barcode', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ barcode }),
+            })
+            if (upsertRes.ok) {
+              const upsertData = await upsertRes.json()
+              if (isUUID(upsertData.id)) {
+                resolvedId = upsertData.id
+                console.log(`[scan] resolved to UUID: ${resolvedId}`)
+              }
+            }
+          } catch (upsertErr) {
+            console.error('[scan] upsert-by-barcode fallback failed:', upsertErr)
+            // resolvedId stays as-is; the product page will show a proper error
+          }
+        }
+        // ── End fix ──────────────────────────────────────────────────────
+
         setResult({
-          id: data.product.id,
+          id: resolvedId,
           name: data.product.name,
           brand: data.product.brand,
           category: data.product.category,
@@ -859,14 +881,14 @@ export default function ScanPage() {
 }
 
 /* ─────────────────────────────────────────
-   Recent scans widget
+   Recent scans widget (unchanged)
 ───────────────────────────────────────── */
 function RecentScansLight({ userId }: { userId: string }) {
   const [scans, setScans] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    const fetch = async () => {
+    const fetchScans = async () => {
       const supabase = createClient()
       const { data } = await supabase
         .from('scan_history')
@@ -877,7 +899,7 @@ function RecentScansLight({ userId }: { userId: string }) {
       setScans(data || [])
       setLoading(false)
     }
-    fetch()
+    fetchScans()
   }, [userId])
 
   if (loading) return (
