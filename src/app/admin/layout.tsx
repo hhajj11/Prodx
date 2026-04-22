@@ -18,6 +18,10 @@ import { AdminSidebar } from '@/components/admin/layout/admin-sidebar'
 
 export const metadata = { title: 'Admin Dashboard | ProdX', description: 'ProdX Administration Panel' }
 
+// CRITICAL: Force dynamic rendering on every request to prevent serving stale
+// auth state from cache. On Vercel, cached pages can show wrong user state.
+export const dynamic = 'force-dynamic'
+
 // Keep in sync with Navbar.tsx height
 const NAVBAR_HEIGHT = 72
 
@@ -25,7 +29,9 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   const supabase = await createServerSupabaseClient()
   const { data: { user }, error: userError } = await supabase.auth.getUser()
 
-  if (!user || userError) redirect('/auth/login?next=/admin')
+  if (!user || userError) {
+    redirect('/auth/login?next=/admin')
+  }
 
   const { data: adminRole, error: roleError } = await supabase
     .from('admin_roles')
@@ -34,7 +40,9 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     .single()
 
   // .single() throws 406 if no rows, or 409 if multiple rows
-  if (!adminRole || roleError) redirect('/dashboard?reason=not-admin')
+  if (!adminRole || roleError) {
+    redirect('/dashboard?reason=not-admin')
+  }
 
   return (
     <div className="min-h-screen bg-gray-50 text-gray-900" style={{ paddingTop: NAVBAR_HEIGHT }}>

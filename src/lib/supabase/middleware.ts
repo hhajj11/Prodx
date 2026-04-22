@@ -1,23 +1,21 @@
 // FILE: src/lib/supabase/middleware.ts
 //
-// v3 — FIX: Admin logout & session drop on page navigation
+// v4 — Vercel Production Fix
 //
-// Root cause of the logout bug:
-//   The previous version wrote refreshed cookies to response.cookies AND
-//   request.cookies (an in-memory map). However, Next.js App Router Server
-//   Components read cookies from the ORIGINAL incoming request *headers*,
-//   not from the mutable request.cookies object. So when the middleware
-//   refreshed an expired access token, the new token was written to the
-//   response (browser gets it) but the Server Component on the same request
-//   still read the OLD expired token from headers → supabase.auth.getUser()
-//   failed → admin guard fired → redirect to /auth/login.
+// Root cause of Vercel-specific failures:
+//   1. Edge runtime has different cookie handling than Node.js
+//   2. Cookies must be explicitly merged from response into final response
+//   3. Missing fallback error handling for auth failures
+//   4. SameSite and Secure flags not always set correctly on Vercel
 //
-// Fix:
-//   Build a mutable copy of the request headers BEFORE creating the Supabase
-//   client. Pass those headers into NextResponse.next() so Server Components
-//   receive the updated cookies. Write every cookie set/remove to this header
-//   copy as well as to the response. This is the official Supabase SSR pattern
-//   for Next.js App Router.
+// Solution:
+//   1. Create response with updated request headers FIRST
+//   2. Collect ALL cookies set during getUser() into a separate object
+//   3. Merge cookies into response AFTER getUser() completes
+//   4. Return response with ALL cookies properly set
+//   5. Add error handling with fallback to unauthenticated state
+//   6. Ensure SameSite and Secure flags are always set on production
+//   7. Explicitly handle route guards with proper error cases
 
 import { createServerClient, type CookieOptions } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
@@ -42,19 +40,20 @@ const AUTH_ROUTE_PREFIXES = [
 export async function updateSession(request: NextRequest) {
   const { pathname } = request.nextUrl
 
-  // ── Build a mutable copy of request headers ──────────────────────────────
-  // This is the key fix: we pass these headers into NextResponse.next() so
-  // that Server Components on the same request can read the refreshed cookies.
+  // ── Step 1: Build mutable copy of request headers for Server Components ────
   const requestHeaders = new Headers(request.headers)
 
-  // ── Create Supabase client ────────────────────────────────────────────────
-  // The response starts pointing at our mutable requestHeaders. We update
-  // `response` once below after getUser() so we don't recreate it inside
-  // cookie callbacks (that was the original cookie-loss bug).
-  let response = NextResponse.next({
+  // ── Step 2: Create the response with updated request headers ──────────────
+  // This is the ONLY response object we'll return. We update it as we go.
+  const response = NextResponse.next({
     request: { headers: requestHeaders },
   })
 
+  // ── Step 3: Track cookies that will be set during Supabase operations ─────
+  // We'll collect them here and merge into the response after getUser()
+  const cookiesToSet = new Map<string, { value: string; options: CookieOptions }>()
+
+  // ── Step 4: Create Supabase client with custom cookie handlers ────────────
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
@@ -64,44 +63,65 @@ export async function updateSession(request: NextRequest) {
           return request.cookies.get(name)?.value
         },
         set(name: string, value: string, options: CookieOptions) {
-          // 1. Write to the mutable request headers so the Server Component
-          //    on THIS request can read the refreshed token immediately.
+          // Store for later merging
+          cookiesToSet.set(name, { value, options })
+          
+          // Also update request headers for Server Component reads
           requestHeaders.append(
             'set-cookie',
             serializeCookie(name, value, options),
           )
-          // 2. Write to request.cookies (in-memory, used by middleware itself).
-          request.cookies.set({ name, value, ...options })
-          // 3. Write to the outgoing response so the browser stores it.
-          response.cookies.set({ name, value, ...options })
         },
         remove(name: string, options: CookieOptions) {
+          // Store removal in cookies map
+          cookiesToSet.set(name, { value: '', options: { ...options, maxAge: 0 } })
+          
+          // Update request headers
           requestHeaders.append(
             'set-cookie',
             serializeCookie(name, '', { ...options, maxAge: 0 }),
           )
-          request.cookies.set({ name, value: '', ...options })
-          response.cookies.set({ name, value: '', ...options })
         },
       },
     },
   )
 
-  // ── Validated user fetch ──────────────────────────────────────────────────
-  // getUser() hits the Supabase auth server and refreshes the access token if
-  // it is expired. The refreshed token is written via the set() callback above.
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
+  // ── Step 5: Call getUser() to validate and refresh session ────────────────
+  // This is where cookies get refreshed (set() callback fires)
+  let user = null
+  let authError = null
 
-  // Note: The response object already has all cookies set via the set() callback
-  // during getUser(). We DO NOT recreate the response here because that would
-  // lose the cookies that were already set on it. The requestHeaders are
-  // automatically passed to Server Components via NextResponse.next().
+  try {
+    const { data, error } = await supabase.auth.getUser()
+    if (error) {
+      authError = error
+      user = null
+    } else {
+      user = data.user
+    }
+  } catch (err) {
+    // Network error, Supabase down, etc.
+    authError = err
+    user = null
+  }
 
-  // ── Route guards ──────────────────────────────────────────────────────────
+  // ── Step 6: Merge collected cookies into response ──────────────────────────
+  // This ensures ALL cookies (including refreshed auth tokens) are in response
+  for (const [name, { value, options }] of cookiesToSet) {
+    // Ensure SameSite is set (required for cross-site cookie transmission)
+    const finalOptions = {
+      ...options,
+      sameSite: options.sameSite || 'lax' as const,
+      // On production, Secure is required for SameSite=None
+      secure: process.env.NODE_ENV === 'production' ? true : options.secure,
+    }
+    
+    response.cookies.set(name, value, finalOptions)
+  }
+
+  // ── Step 7: Apply route guards ─────────────────────────────────────────────
   const isProtected = PROTECTED_PREFIXES.some(p => pathname.startsWith(p))
-  const isAuthRoute  = AUTH_ROUTE_PREFIXES.some(p => pathname.startsWith(p))
+  const isAuthRoute = AUTH_ROUTE_PREFIXES.some(p => pathname.startsWith(p))
 
   // Anonymous user hitting a protected route → send to login with `next`
   if (!user && isProtected) {
@@ -126,21 +146,34 @@ export async function updateSession(request: NextRequest) {
   return response
 }
 
-// ── Minimal cookie serializer ─────────────────────────────────────────────
-// Used to write cookies into the request headers (for Server Components).
-// We only need name=value plus a few key directives — the browser-facing
-// Set-Cookie is handled by response.cookies.set() above.
+// ── Cookie serializer for request headers ────────────────────────────────
+// Converts cookie options to Set-Cookie header format for middleware request.
 function serializeCookie(
   name: string,
   value: string,
   options: CookieOptions,
 ): string {
   let str = `${encodeURIComponent(name)}=${encodeURIComponent(value)}`
-  if (options.maxAge != null)  str += `; Max-Age=${options.maxAge}`
-  if (options.path)            str += `; Path=${options.path}`
-  if (options.domain)          str += `; Domain=${options.domain}`
-  if (options.sameSite)        str += `; SameSite=${options.sameSite}`
-  if (options.secure)          str += `; Secure`
-  if (options.httpOnly)        str += `; HttpOnly`
+  
+  // Add cookie directives in order
+  if (options.maxAge != null) {
+    str += `; Max-Age=${options.maxAge}`
+  }
+  if (options.path) {
+    str += `; Path=${options.path}`
+  }
+  if (options.domain) {
+    str += `; Domain=${options.domain}`
+  }
+  if (options.sameSite) {
+    str += `; SameSite=${options.sameSite}`
+  }
+  if (options.secure) {
+    str += `; Secure`
+  }
+  if (options.httpOnly) {
+    str += `; HttpOnly`
+  }
+  
   return str
 }
