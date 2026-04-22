@@ -6,10 +6,6 @@ import {
   Leaf, Heart, Shield, Scale, Clock, Info, CheckCircle, XCircle,
   Wheat, AlertCircle, Award, Thermometer, Calendar, Tag
 } from 'lucide-react'
-import { TrustScoreDisplay } from '@/components/product/trust-score-display'
-import { CounterfeitRiskBadge } from '@/components/product/counterfeit-risk-badge'
-import { SafetySection } from '@/components/product/safety-section'
-import { AnalysisSection } from '@/components/product/analysis-section'
 import { AlternativesSection } from '@/components/product/alternatives-section'
 import { AddToFavouritesButton } from '@/components/product/add-to-favourites'
 import { calculateTrustScore } from '@/server/scoring/trust-score'
@@ -297,12 +293,6 @@ export default async function ProductPage({ params }: PageProps) {
           </div>
         </div>
 
-        {/* Trust Score & Counterfeit Risk */}
-        <div className="grid md:grid-cols-2 gap-6 mb-6">
-          <TrustScoreDisplay scoreData={trust_score} />
-          <CounterfeitRiskBadge assessment={counterfeit} />
-        </div>
-
         {/* Product Details Sections */}
         <div className="grid md:grid-cols-2 gap-6 mb-6">
           {/* Ingredients */}
@@ -427,12 +417,6 @@ export default async function ProductPage({ params }: PageProps) {
             </div>
           </div>
         )}
-
-        {/* Analysis Section */}
-        <AnalysisSection analysis={analysis} />
-
-        {/* Safety Section */}
-        <SafetySection safety={safety} />
 
         {/* Alternatives */}
         {alternatives && alternatives.length > 0 && (
