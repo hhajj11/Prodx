@@ -23,13 +23,18 @@ const NAVBAR_HEIGHT = 72
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   const supabase = await createServerSupabaseClient()
-  const { data: { user } } = await supabase.auth.getUser()
+  const { data: { user }, error: userError } = await supabase.auth.getUser()
 
-  if (!user) redirect('/auth/login')
+  if (!user || userError) redirect('/auth/login?next=/admin')
 
-  const { data: adminRole } = await supabase.from('admin_roles').select('*').eq('user_id', user.id).single()
+  const { data: adminRole, error: roleError } = await supabase
+    .from('admin_roles')
+    .select('*')
+    .eq('user_id', user.id)
+    .single()
 
-  if (!adminRole) redirect('/dashboard')
+  // .single() throws 406 if no rows, or 409 if multiple rows
+  if (!adminRole || roleError) redirect('/dashboard?reason=not-admin')
 
   return (
     <div className="min-h-screen bg-gray-50 text-gray-900" style={{ paddingTop: NAVBAR_HEIGHT }}>

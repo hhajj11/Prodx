@@ -94,18 +94,10 @@ export async function updateSession(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser()
 
-  // After getUser() the cookies may have been updated. Re-create the response
-  // with the latest requestHeaders so all refreshed cookies are forwarded.
-  response = NextResponse.next({
-    request: { headers: requestHeaders },
-  })
-
-  // Re-apply any cookies that were set during getUser() to the new response.
-  // (The set() callback already appended them to requestHeaders; here we also
-  // make sure the browser-facing Set-Cookie headers are present.)
-  for (const cookie of request.cookies.getAll()) {
-    response.cookies.set(cookie)
-  }
+  // Note: The response object already has all cookies set via the set() callback
+  // during getUser(). We DO NOT recreate the response here because that would
+  // lose the cookies that were already set on it. The requestHeaders are
+  // automatically passed to Server Components via NextResponse.next().
 
   // ── Route guards ──────────────────────────────────────────────────────────
   const isProtected = PROTECTED_PREFIXES.some(p => pathname.startsWith(p))
