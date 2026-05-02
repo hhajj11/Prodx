@@ -9,8 +9,10 @@ import { getHealthProfile, updateHealthProfile, type UserHealthProfile } from '@
 import {
   CheckCircle2, ChevronRight, ChevronLeft, ArrowLeft,
   User, HeartPulse, AlertTriangle, Salad, Target, Save, Check,
+  Trash2, X, Loader2,
 } from 'lucide-react'
 import Link from 'next/link'
+import { createClient } from '@/lib/supabase/client'
 
 type Step = 'basics' | 'conditions' | 'allergies' | 'diet' | 'goals'
 
@@ -29,8 +31,6 @@ const STEPS: StepDef[] = [
   { key: 'goals',      label: 'Goals',       description: 'What you want to achieve', icon: Target },
 ]
 
-// NOTE: full_name is included here. If your UserHealthProfile type is strict
-// and doesn't declare it, add `full_name: string | null` in queries/user-profile.ts.
 const DEFAULT_PROFILE = {
   full_name: null,
   age: null, country: null, country_code: null,
@@ -52,6 +52,12 @@ export default function HealthProfilePage() {
   const [profile, setProfile] = useState<ProfileShape>(DEFAULT_PROFILE)
   const [saving, setSaving] = useState(false)
   const [loaded, setLoaded] = useState(false)
+
+  // ── Delete account state ──────────────────────────────────────────────────
+  const [showDeleteModal, setShowDeleteModal] = useState(false)
+  const [deleteConfirmText, setDeleteConfirmText] = useState('')
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
 
   useEffect(() => {
     if (!user) return
@@ -75,12 +81,38 @@ export default function HealthProfilePage() {
     }
   }
 
+  // ── Delete account handler ────────────────────────────────────────────────
+  const handleDeleteAccount = async () => {
+    if (deleteConfirmText !== 'DELETE') return
+    setDeleting(true)
+    setDeleteError('')
+
+    try {
+      const res = await fetch('/api/account/delete', { method: 'DELETE' })
+      const body = await res.json()
+
+      if (!res.ok) {
+        setDeleteError(body.error || 'Deletion failed. Please try again.')
+        setDeleting(false)
+        return
+      }
+
+      // Sign out client session — auth record already deleted server-side
+      const supabase = createClient()
+      await supabase.auth.signOut()
+
+      router.replace('/')
+    } catch {
+      setDeleteError('Network error. Please check your connection and try again.')
+      setDeleting(false)
+    }
+  }
+
   const stepIdx = STEPS.findIndex(s => s.key === step)
   const isLast = stepIdx === STEPS.length - 1
   const next = () => { if (!isLast) setStep(STEPS[stepIdx + 1].key) }
   const prev = () => { if (stepIdx > 0) setStep(STEPS[stepIdx - 1].key) }
 
-  // Section completion state for the rail indicators
   const sectionDone = (s: Step): boolean => {
     switch (s) {
       case 'basics':
@@ -317,7 +349,137 @@ export default function HealthProfilePage() {
             </div>
           </main>
         </div>
+
+        {/* ── Danger Zone — Delete Account ──────────────────────────────────── */}
+        <div style={S.dangerZone}>
+          <div style={S.dangerHeader}>
+            <AlertTriangle size={15} color="#C43B3B" />
+            <span style={{ fontSize: 12, fontWeight: 800, color: '#C43B3B', letterSpacing: '.06em', textTransform: 'uppercase' as const }}>
+              Danger Zone
+            </span>
+          </div>
+          <div style={S.dangerBody}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <p style={{ fontSize: 14, fontWeight: 700, color: '#0D0D0D', margin: '0 0 4px' }}>
+                Delete your account
+              </p>
+              <p style={{ fontSize: 13, color: '#9a8f82', margin: 0, lineHeight: 1.55 }}>
+                Permanently removes your health profile, scan history, favourites, and all personal data.
+                This cannot be undone and complies with GDPR Article 17 (Right to Erasure).
+              </p>
+            </div>
+            <button
+              onClick={() => { setShowDeleteModal(true); setDeleteConfirmText(''); setDeleteError('') }}
+              style={S.dangerBtn}
+            >
+              <Trash2 size={13} />
+              Delete account
+            </button>
+          </div>
+        </div>
       </div>
+
+      {/* ── Confirmation Modal ──────────────────────────────────────────────── */}
+      {showDeleteModal && (
+        <div
+          style={S.modalOverlay}
+          onClick={e => { if (e.target === e.currentTarget && !deleting) setShowDeleteModal(false) }}
+        >
+          <div style={S.modal}>
+            {/* Modal header */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 18 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div style={{
+                  width: 34, height: 34, borderRadius: '50%',
+                  background: 'rgba(196,59,59,.1)',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                }}>
+                  <Trash2 size={15} color="#C43B3B" />
+                </div>
+                <span style={{ fontSize: 16, fontWeight: 900, color: '#0D0D0D' }}>
+                  Delete account
+                </span>
+              </div>
+              {!deleting && (
+                <button onClick={() => setShowDeleteModal(false)} style={S.modalClose}>
+                  <X size={15} />
+                </button>
+              )}
+            </div>
+
+            {/* Warning list */}
+            <div style={S.modalWarning}>
+              <p style={{ margin: '0 0 8px', fontSize: 13, color: '#92400e', fontWeight: 700 }}>
+                This will permanently delete:
+              </p>
+              <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13, color: '#92400e', lineHeight: 1.9 }}>
+                <li>Your health profile and personal information</li>
+                <li>Your complete scan history</li>
+                <li>Your favourites list</li>
+                <li>Your dietary preferences and settings</li>
+                <li>Your search history</li>
+              </ul>
+            </div>
+
+            {/* Confirm input */}
+            <p style={{ fontSize: 13, color: '#6b6059', margin: '18px 0 8px' }}>
+              Type <strong style={{ color: '#C43B3B', fontFamily: 'monospace' }}>DELETE</strong> to confirm:
+            </p>
+            <input
+              type="text"
+              value={deleteConfirmText}
+              onChange={e => setDeleteConfirmText(e.target.value)}
+              placeholder="Type DELETE to confirm"
+              disabled={deleting}
+              autoComplete="off"
+              spellCheck={false}
+              style={{
+                ...S.input,
+                border: deleteConfirmText === 'DELETE'
+                  ? '1.5px solid #C43B3B'
+                  : '1.5px solid rgba(0,0,0,.1)',
+              }}
+            />
+
+            {/* Error */}
+            {deleteError && (
+              <div style={{
+                marginTop: 10, padding: '10px 13px', borderRadius: 10,
+                background: 'rgba(196,59,59,.06)', border: '1px solid rgba(196,59,59,.15)',
+                fontSize: 12.5, color: '#C43B3B', fontWeight: 600,
+              }}>
+                {deleteError}
+              </div>
+            )}
+
+            {/* Actions */}
+            <div style={{ display: 'flex', gap: 10, marginTop: 20 }}>
+              <button
+                onClick={() => setShowDeleteModal(false)}
+                disabled={deleting}
+                style={{ ...S.secondaryBtn, flex: 1, justifyContent: 'center' }}
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleDeleteAccount}
+                disabled={deleteConfirmText !== 'DELETE' || deleting}
+                style={{
+                  ...S.dangerConfirmBtn,
+                  opacity: deleteConfirmText !== 'DELETE' || deleting ? 0.4 : 1,
+                  cursor: deleteConfirmText !== 'DELETE' || deleting ? 'not-allowed' : 'pointer',
+                }}
+              >
+                {deleting
+                  ? <><Loader2 size={13} style={{ animation: 'spin .7s linear infinite' }} /> Deleting…</>
+                  : <><Trash2 size={13} /> Delete permanently</>
+                }
+              </button>
+            </div>
+          </div>
+          <style>{`@keyframes spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}`}</style>
+        </div>
+      )}
     </div>
   )
 }
@@ -452,7 +614,7 @@ const S: Record<string, React.CSSProperties> = {
     border: '1px solid rgba(0,0,0,.06)',
     boxShadow: '0 1px 3px rgba(0,0,0,.03)',
     position: 'sticky' as const,
-    top: 88, // navbar height + gap
+    top: 88,
   },
   railItem: {
     display: 'flex', alignItems: 'center', gap: 12,
@@ -546,5 +708,65 @@ const S: Record<string, React.CSSProperties> = {
   // Empty
   emptyWrap: {
     maxWidth: 540, margin: '0 auto', padding: '80px 20px',
+  },
+
+  // ── Danger zone ────────────────────────────────────────────────────────
+  dangerZone: {
+    marginTop: 40,
+    borderRadius: 16,
+    border: '1.5px solid rgba(196,59,59,.18)',
+    background: 'rgba(196,59,59,.015)',
+    overflow: 'hidden',
+  },
+  dangerHeader: {
+    display: 'flex', alignItems: 'center', gap: 8,
+    padding: '10px 18px',
+    borderBottom: '1px solid rgba(196,59,59,.1)',
+    background: 'rgba(196,59,59,.03)',
+  },
+  dangerBody: {
+    padding: '18px',
+    display: 'flex', alignItems: 'flex-start',
+    justifyContent: 'space-between', gap: 20,
+    flexWrap: 'wrap' as const,
+  },
+  dangerBtn: {
+    display: 'inline-flex', alignItems: 'center', gap: 6,
+    padding: '10px 18px', borderRadius: 100, flexShrink: 0,
+    background: 'transparent', border: '1.5px solid rgba(196,59,59,.3)',
+    fontSize: 12.5, fontWeight: 800, color: '#C43B3B',
+    cursor: 'pointer', fontFamily: 'inherit', transition: 'all .15s',
+  },
+
+  // ── Modal ──────────────────────────────────────────────────────────────
+  modalOverlay: {
+    position: 'fixed' as const, inset: 0, zIndex: 9999,
+    background: 'rgba(0,0,0,.5)', backdropFilter: 'blur(4px)',
+    display: 'flex', alignItems: 'center', justifyContent: 'center',
+    padding: 16,
+  },
+  modal: {
+    width: '100%', maxWidth: 440,
+    background: '#fff', borderRadius: 20,
+    padding: 26, boxShadow: '0 24px 64px rgba(0,0,0,.18)',
+    border: '1px solid rgba(0,0,0,.07)',
+  },
+  modalClose: {
+    width: 28, height: 28, borderRadius: '50%', border: 'none',
+    background: 'rgba(0,0,0,.05)',
+    display: 'flex', alignItems: 'center', justifyContent: 'center',
+    cursor: 'pointer', color: '#6b6059', fontFamily: 'inherit',
+  },
+  modalWarning: {
+    padding: '13px 15px', borderRadius: 12,
+    background: 'rgba(193,123,47,.05)', border: '1px solid rgba(193,123,47,.18)',
+  },
+  dangerConfirmBtn: {
+    flex: 2, display: 'inline-flex', alignItems: 'center',
+    justifyContent: 'center', gap: 6,
+    padding: '11px 16px', borderRadius: 100,
+    background: '#C43B3B', border: 'none',
+    fontSize: 13, fontWeight: 800, color: '#fff',
+    fontFamily: 'inherit', transition: 'opacity .15s',
   },
 }
