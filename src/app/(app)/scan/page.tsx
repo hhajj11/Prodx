@@ -1,19 +1,5 @@
 'use client'
 // FILE: src/app/(app)/scan/page.tsx
-//
-// FIX: "View Full Details" was navigating to /products/external-XXXXXX (a fake id)
-// instead of a real Supabase UUID, causing the product page to find 0 rows → 404.
-//
-// Root cause: /api/products/lookup returns
-//   { product: saved ?? { id: `external-${barcode}`, ...converted } }
-// When the DB upsert fails, saved is null and the fallback fake id is used.
-// The scan page stored that fake id directly in result.id → href → 404.
-//
-// Fix: after receiving data.product from lookup, check if id is a real UUID.
-// If not, call /api/products/upsert-by-barcode to get a guaranteed real UUID.
-// This mirrors exactly what SearchClient.tsx already does correctly.
-//
-// No other logic changed — UI, scoring, styling, camera, manual entry all untouched.
 
 import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
@@ -182,7 +168,6 @@ function ResultCard({ product, onReset }: { product: ProductResult; onReset: () 
         </div>
 
         {/* Action buttons */}
-        {/* FIX: product.id is now guaranteed to be a real UUID before this renders */}
         <div style={{ display: 'flex', gap: 10 }}>
           <Link
             href={`/products/${product.id}`}
@@ -390,7 +375,7 @@ export default function ScanPage() {
           ? local.product_scores[0]
           : local.product_scores
         setResult({
-          id: local.id,           // real UUID from DB — always safe
+          id: local.id,          
           name: local.name,
           brand: local.brand,
           category: local.category,
@@ -403,7 +388,7 @@ export default function ScanPage() {
         return
       }
 
-      // 2. External lookup (waterfall: OFF → Barcode Lookup → UPC Item DB)
+      // 2. External lookup 
       const res = await fetch(`/api/products/lookup?barcode=${barcode}`)
       if (!res.ok) throw new Error('Lookup failed')
       const data = await res.json()
@@ -419,10 +404,7 @@ export default function ScanPage() {
           trust_score = scores?.trust_score ?? null
         }
 
-        // ── FIX: Validate the id is a real UUID ──────────────────────────
-        // The lookup route may return { id: `external-${barcode}`, ... } when
-        // the DB upsert fails. That fake id causes /products/[id] to 404.
-        // If the id is not a UUID, call upsert-by-barcode to get a real one.
+
         let resolvedId: string = data.product.id
 
         if (!isUUID(resolvedId)) {
@@ -442,10 +424,8 @@ export default function ScanPage() {
             }
           } catch (upsertErr) {
             console.error('[scan] upsert-by-barcode fallback failed:', upsertErr)
-            // resolvedId stays as-is; the product page will show a proper error
           }
         }
-        // ── End fix ──────────────────────────────────────────────────────
 
         setResult({
           id: resolvedId,

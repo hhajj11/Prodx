@@ -27,6 +27,7 @@ import {
   IdentityCard,
 } from './product-sections'
 import { AlternativesSection } from './alternatives-section'
+import { ReportCounterfeitForm } from './report-counterfeit-form'
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -807,7 +808,12 @@ export function ProductPageClient(props: ClientProps) {
                   )}
 
                   {props.isLoggedIn && (
-                    <div style={{ marginLeft: 'auto', alignSelf: 'center' }}>
+                    <div style={{ marginLeft: 'auto', alignSelf: 'center', display: 'flex', gap: 8 }}>
+                      <ReportCounterfeitForm 
+                        productId={props.productId} 
+                        productName={p.name} 
+                        barcode={p.barcode}
+                      />
                       <AddToFavouritesButton productId={props.productId} initialFavourited={props.isFav}/>
                     </div>
                   )}

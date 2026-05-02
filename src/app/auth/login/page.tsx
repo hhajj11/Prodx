@@ -1,16 +1,6 @@
 'use client'
 // FILE: src/app/auth/login/page.tsx
-// v2 — Fast, race-free login flow.
-//
-// FIXES:
-//   • Single navigation: removed router.refresh() (it was causing middleware
-//     to run twice, once before cookies were written and once after, which
-//     occasionally redirected users back to login even after success).
-//     Instead we use router.replace(next) which Next.js re-runs server
-//     components with the NEW cookies already written by signInWithPassword().
-//   • Removed duplicate onAuthStateChange — the provider handles state.
-//   • Open redirect protection on the `next` param.
-//   • Error codes from Supabase are mapped to readable messages.
+
 
 import { useState, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'

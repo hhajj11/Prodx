@@ -37,10 +37,10 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     .from('admin_roles')
     .select('*')
     .eq('user_id', user.id)
-    .single()
+    .maybeSingle()
 
-  // .single() throws 406 if no rows, or 409 if multiple rows
-  if (!adminRole || roleError) {
+  // .maybeSingle() returns null data if no rows, no error thrown
+  if (!adminRole) {
     redirect('/dashboard?reason=not-admin')
   }
 

@@ -1,12 +1,5 @@
 "use client"
 // FILE: src/app/page.tsx
-// ─────────────────────────────────────────────────────────
-// MERGED: v2 personalization-first page, but with the
-// ORIGINAL hero left-column text (headline, subcopy, CTAs,
-// stats) restored to match the screenshot/short version.
-// Everything else — animated phone, rotating cards, all
-// other sections — stays from v2.
-// ─────────────────────────────────────────────────────────
 
 import Link from 'next/link'
 import { useEffect, useRef, useState } from 'react'

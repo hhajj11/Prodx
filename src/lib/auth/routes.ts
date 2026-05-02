@@ -1,14 +1,6 @@
 // FILE: src/lib/auth/routes.ts
 
-/**
- * Centralised route helpers for auth-aware navigation.
- * Use these instead of hardcoding paths in UI components.
- *
- * FIX: buildProductPath now returns /products/[id] (with 's')
- * to match the actual file at src/app/products/[id]/page.tsx
- */
 
-/** Canonical path for a product detail page. */
 export function buildProductPath(productId: string): string {
   return `/products/${productId}`
 }

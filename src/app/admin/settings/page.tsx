@@ -1,138 +1,133 @@
 // FILE: src/app/admin/settings/page.tsx
-//
-// Converted to creamy premium theme. super_admin-only guard preserved.
 
 import { createServerSupabaseClient } from '@/lib/supabase/server'
-import { Settings, Shield, Scale, Bell, Lock } from 'lucide-react'
 import { adminTheme as t } from '@/lib/admin/theme'
+import { Settings, Shield, Bell, Globe, Database, Sliders } from 'lucide-react'
+import { SettingsForm } from './SettingsForm'
+
+// Category metadata
+const CATEGORY_META: Record<string, { label: string; icon: typeof Settings; description: string }> = {
+  general:     { label: 'General',      icon: Sliders,   description: 'Basic platform configuration' },
+  security:    { label: 'Security',     icon: Shield,    description: 'Authentication and access controls' },
+  moderation:  { label: 'Moderation',   icon: Bell,      description: 'Report handling and thresholds' },
+  integrations:{ label: 'Integrations', icon: Globe,     description: 'External APIs and services' },
+  data:        { label: 'Data',         icon: Database,  description: 'Storage and retention policies' },
+}
 
 export default async function SettingsPage() {
   const supabase = await createServerSupabaseClient()
 
-  const { data: { user } } = await supabase.auth.getUser()
-  const { data: adminRole } = await supabase
-    .from('admin_roles')
-    .select('role')
-    .eq('user_id', user?.id || '')
-    .single()
+  const { data: settings } = await supabase
+    .from('system_settings')
+    .select('*')
+    .order('category')
+    .order('key')
 
-  if (adminRole?.role !== 'super_admin') {
-    return (
-      <div style={{
-        fontFamily: t.font,
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-        minHeight: '60vh',
-      }}>
-        <div style={{ textAlign: 'center' }}>
-          <div style={{
-            width: 80, height: 80, borderRadius: '50%',
-            background: t.dangerBg, border: `1px solid ${t.dangerBorder}`,
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            margin: '0 auto 22px',
-          }}>
-            <Lock size={34} color={t.danger} />
-          </div>
-          <h2 style={{ fontSize: 22, fontWeight: 900, color: t.text, margin: 0, letterSpacing: '-0.5px' }}>
-            Access Denied
-          </h2>
-          <p style={{ fontSize: 13, color: t.textFaint, margin: '6px 0 0' }}>
-            Only Super Admins can access system settings.
-          </p>
-        </div>
-      </div>
-    )
+  // Group by category
+  const grouped: Record<string, any[]> = {}
+  for (const s of settings || []) {
+    const cat = s.category || 'general'
+    if (!grouped[cat]) grouped[cat] = []
+    grouped[cat].push(s)
   }
 
-  const { data: settings } = await supabase.from('system_settings').select('*').order('category')
+  // Ensure at minimum these default categories/keys exist for display
+  const defaultSettings = [
+    { key: 'site_name',             category: 'general',      value: '"ProdX"',      description: 'Platform display name' },
+    { key: 'maintenance_mode',      category: 'general',      value: 'false',        description: 'Put the platform in maintenance mode' },
+    { key: 'allow_registrations',   category: 'security',     value: 'true',         description: 'Allow new user registrations' },
+    { key: 'max_reports_per_user',  category: 'moderation',   value: '10',           description: 'Max reports a single user can submit per day' },
+    { key: 'auto_flag_threshold',   category: 'moderation',   value: '5',            description: 'Number of reports before a product is auto-flagged' },
+    { key: 'barcode_api_enabled',   category: 'integrations', value: 'true',         description: 'Enable external barcode lookup API' },
+    { key: 'scan_history_days',     category: 'data',         value: '90',           description: 'Days to retain scan history per user' },
+  ]
 
-  const groupedSettings = (settings || []).reduce((acc: Record<string, any[]>, setting) => {
-    const category = setting.category || 'general'
-    if (!acc[category]) acc[category] = []
-    acc[category].push(setting)
-    return acc
-  }, {})
-
-  const categoryIcons: Record<string, React.ElementType> = {
-    general: Settings,
-    scoring: Scale,
-    security: Shield,
-    notifications: Bell,
+  // Merge defaults: only add if key doesn't exist in DB
+  const existingKeys = new Set((settings || []).map((s: any) => s.key))
+  for (const def of defaultSettings) {
+    if (!existingKeys.has(def.key)) {
+      const cat = def.category
+      if (!grouped[cat]) grouped[cat] = []
+      grouped[cat].push({ ...def, _isDefault: true })
+    }
   }
+
+  const categories = Object.keys(grouped).sort()
 
   return (
-    <div style={{ fontFamily: t.font, maxWidth: 900, margin: '0 auto' }}>
-      <div style={{ marginBottom: 24 }}>
+    <div style={{ fontFamily: t.font, maxWidth: 800, margin: '0 auto' }}>
+
+      {/* Header */}
+      <div style={{ marginBottom: 28 }}>
         <h1 style={{ fontSize: 26, fontWeight: 900, color: t.text, margin: 0, letterSpacing: '-0.8px' }}>
-          System Settings
+          Settings
         </h1>
         <p style={{ fontSize: 13, color: t.textFaint, margin: '4px 0 0' }}>
-          Configure platform-wide behavior and policies.
+          System-wide configuration. Changes take effect immediately.
         </p>
       </div>
 
-      {Object.entries(groupedSettings).map(([category, categorySettings]) => {
-        const Icon = categoryIcons[category] || Settings
-        return (
-          <div key={category} style={{
-            background: t.card, borderRadius: t.radiusXl,
-            border: `1px solid ${t.border}`, boxShadow: t.shadowSm,
-            padding: '22px 26px', marginBottom: 18,
-          }}>
-            <h2 style={{
-              display: 'flex', alignItems: 'center', gap: 9,
-              fontSize: 14, fontWeight: 800, color: t.text,
-              margin: '0 0 18px', textTransform: 'capitalize',
-              paddingBottom: 12, borderBottom: `1px solid ${t.borderSoft}`,
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+        {categories.map(cat => {
+          const meta = CATEGORY_META[cat] ?? { label: cat, icon: Sliders, description: '' }
+          const Icon = meta.icon
+          return (
+            <div key={cat} style={{
+              background: t.card, borderRadius: t.radiusXl,
+              border: `1px solid ${t.border}`, boxShadow: t.shadowSm,
+              overflow: 'hidden',
             }}>
-              <Icon size={17} color={t.purple} /> {category} Settings
-            </h2>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-              {categorySettings.map((setting: any, i) => (
-                <div key={setting.key} style={{
-                  paddingBottom: i < categorySettings.length - 1 ? 18 : 0,
-                  borderBottom: i < categorySettings.length - 1 ? `1px solid ${t.borderSoft}` : 'none',
+              {/* Category header */}
+              <div style={{
+                padding: '16px 22px',
+                borderBottom: `1px solid ${t.borderSoft}`,
+                background: t.cardMuted,
+                display: 'flex', alignItems: 'center', gap: 10,
+              }}>
+                <div style={{
+                  width: 34, height: 34, borderRadius: 10,
+                  background: t.warningBg, border: `1px solid ${t.warningBorder}`,
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
                 }}>
-                  <label style={{
-                    display: 'block', fontSize: 13, fontWeight: 700,
-                    color: t.text, marginBottom: 4,
-                  }}>
-                    {setting.key.split('_').map((w: string) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')}
-                  </label>
-                  <p style={{ fontSize: 11.5, color: t.textFaint, margin: '0 0 10px' }}>
-                    {setting.description}
-                  </p>
-                  <div style={{
-                    background: t.cardMuted, borderRadius: 10,
-                    border: `1px solid ${t.borderSoft}`,
-                    padding: '12px 14px',
-                  }}>
-                    <pre style={{
-                      fontSize: 11.5, color: t.textBody, margin: 0,
-                      overflowX: 'auto', fontFamily: 'ui-monospace, monospace',
-                    }}>
-                      {typeof setting.value === 'object'
-                        ? JSON.stringify(setting.value, null, 2)
-                        : String(setting.value)}
-                    </pre>
-                  </div>
+                  <Icon size={16} color={t.warning} />
                 </div>
-              ))}
-            </div>
-          </div>
-        )
-      })}
+                <div>
+                  <p style={{ fontSize: 14, fontWeight: 800, color: t.text, margin: 0 }}>
+                    {meta.label}
+                  </p>
+                  {meta.description && (
+                    <p style={{ fontSize: 11, color: t.textFaint, margin: 0 }}>{meta.description}</p>
+                  )}
+                </div>
+              </div>
 
-      {Object.keys(groupedSettings).length === 0 && (
+              {/* Settings rows */}
+              <div style={{ padding: '4px 0' }}>
+                {grouped[cat].map((setting: any, i: number) => (
+                  <SettingsForm
+                    key={setting.key}
+                    setting={setting}
+                    isLast={i === grouped[cat].length - 1}
+                  />
+                ))}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+
+      {categories.length === 0 && (
         <div style={{
+          textAlign: 'center', padding: '80px 20px',
           background: t.card, borderRadius: t.radiusXl,
-          border: `1px solid ${t.border}`, padding: 60, textAlign: 'center',
+          border: `1px solid ${t.border}`,
         }}>
-          <Settings size={44} color={t.borderStrong} style={{ marginBottom: 14 }} />
-          <h3 style={{ fontSize: 15, fontWeight: 700, color: t.text, margin: 0 }}>
-            No settings found
-          </h3>
-          <p style={{ fontSize: 12, color: t.textFaint, margin: '6px 0 0' }}>
-            System settings will appear here.
+          <Settings size={40} color={t.borderStrong} style={{ marginBottom: 12 }} />
+          <p style={{ fontSize: 15, fontWeight: 700, color: t.text, margin: 0 }}>
+            No settings configured yet
+          </p>
+          <p style={{ fontSize: 12, color: t.textFaint, margin: '4px 0 0' }}>
+            Settings will appear here once added to the system_settings table.
           </p>
         </div>
       )}
