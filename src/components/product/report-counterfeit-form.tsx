@@ -40,6 +40,10 @@ export function ReportCounterfeitForm({ productId, productName, barcode }: Repor
       : []
 
     const payload = {
+      // FIX: reporter_id must be explicitly set so the RLS policy
+      // (which checks reporter_id = auth.uid()) allows the insert.
+      // Without this the row is rejected before it reaches the DB.
+      reporter_id: user.id,
       product_id: productId,
       barcode_scanned: barcode || null,
       title: formData.get('title'),
@@ -68,11 +72,10 @@ export function ReportCounterfeitForm({ productId, productName, barcode }: Repor
     return (
       <button
         onClick={() => setIsOpen(true)}
-        className="btn btn-outline btn-sm flex items-center gap-2"
         style={{
           display: 'flex', alignItems: 'center', gap: 6,
           padding: '8px 14px', borderRadius: 10, fontSize: 13,
-          fontWeight: 600, border: '1.5px solid #dc2626', 
+          fontWeight: 600, border: '1.5px solid #dc2626',
           background: '#fef2f2', color: '#dc2626', cursor: 'pointer',
         }}
       >
@@ -84,20 +87,32 @@ export function ReportCounterfeitForm({ productId, productName, barcode }: Repor
 
   return (
     <>
-      {/* Backdrop */}
-      <div 
+      {/* Backdrop
+          FIX: zIndex raised to 9999 so it sits above the fixed navbar (which
+          is typically z-index 100–1000). alignItems changed to flex-start with
+          paddingTop so the modal header is never hidden behind the navbar on
+          short viewports, while still centering on tall screens via margin:auto. */}
+      <div
         onClick={() => !isSubmitting && setIsOpen(false)}
         style={{
           position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)',
-          zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center',
+          zIndex: 9999,
+          display: 'flex', alignItems: 'flex-start', justifyContent: 'center',
+          paddingTop: 80,   // clears the navbar height
+          paddingBottom: 24,
+          paddingLeft: 16,
+          paddingRight: 16,
+          overflowY: 'auto',
         }}
       >
         {/* Modal */}
-        <div 
+        <div
           onClick={e => e.stopPropagation()}
           style={{
-            background: '#fffef8', borderRadius: 20, width: '90%', maxWidth: 480,
-            maxHeight: '90vh', overflow: 'auto', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)',
+            background: '#fffef8', borderRadius: 20, width: '100%', maxWidth: 480,
+            boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)',
+            // margin: auto vertically centres on tall screens
+            margin: 'auto',
           }}
         >
           {/* Header */}
@@ -145,7 +160,7 @@ export function ReportCounterfeitForm({ productId, productName, barcode }: Repor
                 Thank you! Our team will review your report.
               </p>
               <button
-                onClick={() => { setIsOpen(false); setSuccess(false); }}
+                onClick={() => { setIsOpen(false); setSuccess(false) }}
                 style={{
                   padding: '10px 20px', borderRadius: 10, fontSize: 13, fontWeight: 600,
                   background: '#1a1814', color: '#fffef8', border: 'none', cursor: 'pointer',
@@ -251,8 +266,9 @@ export function ReportCounterfeitForm({ productId, productName, barcode }: Repor
                     opacity: isSubmitting ? 0.6 : 1,
                   }}
                 >
-                  {isSubmitting ? <Loader2 size={16} className="animate-spin" /> : null}
+                  {isSubmitting ? <Loader2 size={16} style={{ animation: 'spin .7s linear infinite' }} /> : null}
                   {isSubmitting ? 'Submitting...' : 'Submit Report'}
+                  <style>{`@keyframes spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}`}</style>
                 </button>
               </div>
             </form>
