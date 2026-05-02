@@ -1,15 +1,5 @@
 // FILE: src/lib/supabase/server.ts
-// v3 — Vercel Production Fix
-//
-// Key changes:
-// 1. Improved error handling for production environments
-// 2. Better cookie configuration with proper defaults
-// 3. Console logging for debugging (only on non-production)
-// 4. Explicit httpOnly, Secure, and SameSite flags
-//
-// This server client reads cookies that were set by middleware.ts.
-// It does NOT set cookies on Server Components (middleware does that).
-// However, it still needs proper cookie handlers for Supabase library.
+
 
 import { createServerClient, type CookieOptions } from '@supabase/ssr'
 import { cookies } from 'next/headers'
@@ -23,32 +13,24 @@ export async function createServerSupabaseClient() {
     {
       cookies: {
         get(name: string) {
-          const value = cookieStore.get(name)?.value
-          if (process.env.NODE_ENV !== 'production' && !value) {
-            console.debug(`[Supabase] Cookie not found: ${name}`)
-          }
-          return value
+          return cookieStore.get(name)?.value
         },
         set(name: string, value: string, options: CookieOptions) {
           try {
-            // Try to set the cookie (works in Server Actions)
+            // Only succeeds in Server Actions, not Server Components.
+            // Middleware owns token refresh — this is a fallback only.
             cookieStore.set({
               name,
               value,
               ...options,
-              // Ensure these are set on production
-              httpOnly: process.env.NODE_ENV === 'production' ? true : options.httpOnly !== false,
-              secure: process.env.NODE_ENV === 'production' ? true : options.secure !== false,
+              // DO NOT override httpOnly or secure here.
+              // Supabase sets httpOnly=false on purpose for client-readable
+              // token parts. Overriding breaks Vercel session reads.
               sameSite: options.sameSite || 'lax',
               path: options.path || '/',
             })
-          } catch (err) {
-            // Server Components can't set cookies directly.
-            // This is expected — middleware handles cookie refresh.
-            // On production, silently ignore. On dev, log for debugging.
-            if (process.env.NODE_ENV !== 'production') {
-              console.debug(`[Supabase] Cannot set cookie in Server Component: ${name}`)
-            }
+          } catch {
+            // Expected in Server Components — silently ignored.
           }
         },
         remove(name: string, options: CookieOptions) {
@@ -60,10 +42,8 @@ export async function createServerSupabaseClient() {
               maxAge: 0,
               path: options.path || '/',
             })
-          } catch (err) {
-            if (process.env.NODE_ENV !== 'production') {
-              console.debug(`[Supabase] Cannot remove cookie in Server Component: ${name}`)
-            }
+          } catch {
+            // Expected in Server Components — silently ignored.
           }
         },
       },
